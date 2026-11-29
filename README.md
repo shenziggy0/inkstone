@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo-256.png" width="96" alt="墨页 Inkstone Logo">
+</p>
+
 # 墨页 Inkstone
 
 **一款本地优先的 Markdown 桌面编辑器。** 打开文档即可阅读排版后的全文，点击任意内容即可编辑对应 Markdown 源码。源码始终是唯一数据源，阅读与编辑不再需要切换模式。
