@@ -122,7 +122,9 @@ button[aria-pressed="true"], .topbar button[aria-expanded="true"] { color: var(-
 .format-tools svg { width: 16px; height: 16px; }
 .divider { flex: 0 0 1px; height: 16px; background: var(--color-rule); margin: 0 6px; }
 #mode-label { margin-left: auto; white-space: nowrap; color: var(--color-muted); font-size: 12px; }
-:root[data-ui="typora"] :is(.tabbar,.formatbar), .hide-formatbar .formatbar { display: none; }
+:root[data-ui="typora"] body:not(.many-documents) .tabbar,
+:root[data-ui="typora"] .formatbar,
+.hide-formatbar .formatbar { display: none; }
 #editor-host { position: relative; }
 #editor-host::after { content: ''; position: absolute; inset: 0 0 auto; height: 16px; z-index: 1; pointer-events: none; opacity: 0; background: linear-gradient(var(--color-paper),transparent); transition: opacity var(--dur-short); }
 #editor-host.has-scroll:not(:has(.cm-panels-top))::after { opacity: 1; }

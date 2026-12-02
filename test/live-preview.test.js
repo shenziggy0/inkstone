@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { liveLine, liveBlock, documentLines, revealFor, blockReveal } from '../src/live-preview.js';
+import { LIVE_PREVIEW_LIMIT, livePreviewFallbackMessage } from '../src/editor.js';
+import { welcome } from '../src/welcome.js';
+
+test('only an automatic source fallback has a message', () => {
+  assert.equal(livePreviewFallbackMessage(LIVE_PREVIEW_LIMIT - 1, false), '');
+  assert.equal(livePreviewFallbackMessage(LIVE_PREVIEW_LIMIT, false), '');
+  assert.equal(livePreviewFallbackMessage(LIVE_PREVIEW_LIMIT + 1, true), '');
+  assert.equal(livePreviewFallbackMessage(LIVE_PREVIEW_LIMIT + 1, false), '这篇超过约 26 万字，已改为源码显示');
+});
+
+test('the first welcome paragraph demonstrates revealing and hiding bold syntax', () => {
+  const [, paragraph] = welcome.split('\n\n');
+  const block = liveLine(paragraph);
+  const position = paragraph.indexOf('粗体') + 1;
+  assert.match(paragraph, /\*\*粗体\*\*.*下一段/);
+  assert.equal(revealFor(block, [{ from: position, to: position }]).groups.size, 1);
+  assert.equal(revealFor(block, []).groups.size, 0);
+});
 
 const text = (line, from, to) => line.slice(from, to);
 const bare = ranges => ranges.map(({ from, to, kind }) => ({ from, to, kind }));

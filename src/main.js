@@ -3,7 +3,7 @@ import './workspace.css';
 import { workspaceHTML, toolbarMenuHTML, preferencesHTML, installSheetDrag } from './workspace.js';
 import { icon } from './icons.js';
 import 'katex/dist/katex.min.css';
-import { createEditor } from './editor.js';
+import { createEditor, LIVE_PREVIEW_LIMIT, livePreviewFallbackMessage } from './editor.js';
 import { escapeHTML, headings, statistics, draftTitleFromSource, renderMarkdown, renderSelectedMarkdown, renderDiagrams, refreshDiagrams, tableSourceRanges, setMathNumbering, setImageRootSetting, setFrontMatterImageRoot } from './markdown.js';
 import { replaceFrontMatterImageRoot } from '../electron/front-matter.mjs';
 import { parseTables, serializeTable, setCell, insertRow, removeRow, insertColumn, removeColumn, setAlignment, columnWidthEdit, tableMoveEdit } from './table.js';
@@ -21,6 +21,7 @@ const native = !!window.desktop;
 const bridge = window.desktop || browserBridge();
 const documents = new Map();
 let activeId, folder, prefs, sideMode = 'outline', sourceMode = false, busy = false;
+let bootstrapping = true;
 let customThemes = [], selectedHistory = null, customThemeSeq = 0;
 let capabilities = { installed: false, version: null, platform: '' }, imageContext = null;
 let pendingTable = null, quickFiles = [];
@@ -139,6 +140,7 @@ function updateChrome() {
   if (key === navigationKey) return;
   navigationKey = key;
   drawOpenDocuments();
+  document.body.classList.toggle('many-documents', documents.size > 1);
   $('#document-tabs').innerHTML = [...documents.values()].map(d => `<div class="document-tab ${d.id === activeId ? 'active' : ''}"><button role="tab" tabindex="${d.id === activeId ? 0 : -1}" aria-selected="${d.id === activeId}" aria-controls="editor-host" data-document="${d.id}" title="${escapeHTML(d.path || displayName(d))}">${icon('file')}<span>${escapeHTML(displayName(d))}</span>${d.dirty ? '<span class="dirty-mark" aria-label="未保存">●</span>' : ''}</button><button class="close-tab" data-close="${d.id}" aria-label="关闭 ${escapeHTML(displayName(d))}">${icon('close')}</button></div>`).join('');
 }
 function updateStats() {
@@ -149,9 +151,8 @@ function updateStats() {
   $('#encoding').textContent = `UTF-8${doc.content.startsWith('\uFEFF') ? ' BOM' : ''} · ${doc.content.includes('\r\n') ? 'CRLF' : 'LF'}`;
 }
 /**
- * The tab strip is hidden in the default appearance, so the sidebar lists every
- * open document: name, unsaved marker, current item, and a close button that
- * runs the same save prompt as the tabs.
+ * The sidebar lists every open document: name, unsaved marker, current item,
+ * and a close button that runs the same save prompt as the tabs.
  */
 function drawOpenDocuments() {
   const container = $('#open-documents');
@@ -176,7 +177,7 @@ function drawSidebar() {
   if (sideMode === 'articles') {
     const query = $('#file-filter').value.toLowerCase();
     const articles = folder ? flattenFiles(folder.entries) : [];
-    const opened = [...documents.values()].filter(d => !d.path && !cleanWelcome(d)).map(d => ({ name: displayName(d), id: d.id, recent: true }));
+    const opened = folder ? [...documents.values()].filter(d => !d.path && !cleanWelcome(d)).map(d => ({ name: displayName(d), id: d.id, recent: true })) : [];
     const all = [...opened, ...articles.map(a => ({ ...a, recent: false }))];
     const matches = all.filter(a => !query || a.name.toLowerCase().includes(query));
     container.innerHTML = matches.length
@@ -297,6 +298,11 @@ function drawSearchResults() {
     : !results ? ''
     : results.total ? `在 ${results.files.length} ${results.files.some(file => file.documentId) ? '篇文稿' : '个文件'}中找到 ${results.total} 处${results.truncated ? '（结果已截断）' : ''}`
     : '没有找到匹配的内容。';
+  if (!busy && !error && query.trim() && results) {
+    const { skippedLarge = 0, skippedSlow = 0 } = results;
+    if (skippedLarge) summary.textContent += `（跳过 ${skippedLarge} 个超过 5 MB 的文件）`;
+    if (skippedSlow) summary.textContent += `（跳过 ${skippedSlow} 行未完成的正则匹配）`;
+  }
   if (!results || !results.files.length) { list.innerHTML = ''; return; }
   list.innerHTML = results.files.map(file => `<div class="search-file" role="listitem">
     <div class="search-file-heading"><strong>${escapeHTML(file.name)}</strong><span>${escapeHTML(file.relative)}</span></div>
@@ -818,6 +824,19 @@ function selectionChanged(doc, update) {
 // Imported here to keep the editor implementation's public API small.
 import { EditorView } from '@codemirror/view';
 
+function notifySourceFallback(doc, startupNotice = '') {
+  if (!doc) return false;
+  const { view } = doc.editor;
+  const length = view.state.doc.length;
+  if (length <= LIVE_PREVIEW_LIMIT) doc.notifiedSourceFallback = false;
+  if (bootstrapping || doc.id !== activeId || doc.notifiedSourceFallback || view.dom.dataset.inkstoneLayout !== 'source-fallback') return false;
+  const message = livePreviewFallbackMessage(length, sourceMode);
+  if (!message) return false;
+  doc.notifiedSourceFallback = true;
+  notify(startupNotice ? message + '。' + startupNotice : message);
+  return true;
+}
+
 async function addDocument(record, focusEditor) {
   if (documents.has(record.id)) { activate(record.id, focusEditor); return; }
   const doc = { ...record, draftNumber: record.path ? 0 : ++draftNumber, savedContent: record.dirty ? '' : record.content };
@@ -826,6 +845,7 @@ async function addDocument(record, focusEditor) {
   doc.mount = mount;
   doc.editor = createEditor(mount, doc, content => {
     doc.content = content; updateDirty(doc); doc.error = '';
+    notifySourceFallback(doc);
     clearTimeout(doc.timer);
     doc.timer = setTimeout(async () => {
       try {
@@ -908,6 +928,7 @@ function activate(id, focusEditor = current()?.mount?.contains(document.activeEl
   const remounted = doc.mount.parentNode !== host;
   if (remounted) host.replaceChildren(doc.mount);
   doc.editor.setSource(sourceMode);
+  notifySourceFallback(doc);
   updateScrollEdge(doc, true);
   doc.editor.view.requestMeasure();
   updateChrome(); updateStats(); drawSidebar(); updateSelectionStatus(doc.editor.view.state); saveSession();
@@ -1672,12 +1693,16 @@ async function runCommand(command, detail) {
       case 'save-as': await save(current(), true, { commitCell: true }); break;
       case 'close': await closeDocument(activeId); break;
       case 'find': editor?.find(); break;
-      case 'source':
+      case 'source': {
         sourceMode = !sourceMode;
         editor?.setSource(sourceMode); editor?.view.focus();
         $('#mode-label').textContent = sourceMode ? 'Markdown 源码' : '即时渲染';
-        $('[data-command="source"]').setAttribute('aria-pressed', String(sourceMode));
+        const sourceButton = $('[data-command="source"]');
+        sourceButton.setAttribute('aria-pressed', String(sourceMode));
+        sourceButton.title = sourceMode ? '返回排版视图' : '切换源码模式';
+        if (editor) notifySourceFallback(current());
         break;
+      }
       case 'toolbar-menu': showDialog('更多操作', toolbarMenuHTML(sourceMode)); break;
       case 'expand-tools':
         $('.main-pane').classList.remove('tools-folded');
@@ -1853,7 +1878,15 @@ async function runCommand(command, detail) {
         break;
       }
       case 'reopen-closed': await openDocuments(await api('reopenClosed')); break;
-      case 'trash': { await flush(); const result = await api('trashDocument', activeId); if (result) { Object.assign(current(), result, { savedContent: '' }); updateChrome(); } break; }
+      case 'trash': {
+        const doc = current();
+        if (!doc) return;
+        if (!doc.path) { notify('这篇还没保存成文件，不能移到废纸篓。', true); return; }
+        await flush(doc);
+        const result = await api('trashDocument', doc.id);
+        if (result) { Object.assign(doc, result, { savedContent: '' }); updateChrome(); }
+        break;
+      }
       case 'help': showDialog('写作从这里开始', '<div class="help-text"><p>输入 Markdown。离开当前段落后，文字会显示排版；点击排版内容可以继续编辑。正在编辑的段落也保持排版外观，只有把光标移到 <code>#</code>、<code>**</code> 等语法字符旁边时，它们才会显现以便修改。</p><p><kbd>⌘ / Ctrl + S</kbd> 保存 · <kbd>⌘ / Ctrl + F</kbd> 查找与替换 · <kbd>⌘ / Ctrl + /</kbd> 源码模式。</p><p>单击表格单元格即可直接输入，<kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> 在单元格间跳转，<kbd>Enter</kbd> 新增一行；拖动表头右边缘可调整列宽并随文档保存。右键或 <kbd>Alt</kbd> + 单击表格可打开图形化编辑器，命令面板中也能搜索「表格图形化编辑」。</p><p>图片会复制到文档旁的 assets 文件夹。文件保存时会检查磁盘版本，避免覆盖其他程序的修改。</p><p>HTML、HTML（无样式）、PNG 与 PDF 可直接导出；PDF 可配置页眉页脚、页码、纸张和页边距预设。其他格式需要系统中安装 Pandoc。</p><p>已支持整篇上下文渲染（脚注、引用式链接、文内目录、YAML 属性、警示块）、点击排版内容定位到源码字符、跨块拖选、复制为 Markdown / HTML、命令面板、文章列表、自定义 CSS 主题、公式与标题编号、保存历史与外部修改提示。按 ⌘/Ctrl+P 打开命令面板，可搜索命令与文件；双击图片可放大查看；代码块右上角可一键复制。Windows 实机、真实中文输入法和发行签名仍需专项验收。</p></div>'); break;
       case 'system-open': await openDocuments(await api('drainPending')); break;
       case 'quit': {
@@ -2341,6 +2374,8 @@ try {
     refreshSearch();
     if (sideMode === 'files') drawSidebar();
   });
-  if (initial.recoveryCount) notify(`已恢复 ${initial.recoveryCount} 篇未保存文档，请检查并另存为。`);
-  else if (folder) notify(`已恢复上次的文件夹“${folder.name}”。`);
+  bootstrapping = false;
+  const startupNotice = initial.recoveryCount ? `已恢复 ${initial.recoveryCount} 篇未保存文档，请检查并另存为。`
+    : folder ? `已恢复上次的文件夹“${folder.name}”。` : '';
+  if (!notifySourceFallback(current(), startupNotice) && startupNotice) notify(startupNotice);
 } catch (error) { notify(`启动失败：${error.message}`, true); }

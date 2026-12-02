@@ -3,9 +3,11 @@
 // the short context around them.
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const { MAX_RESULTS_PER_FILE, escapeRegExp, buildMatcher, lineMatches } = require('./search-worker.cjs');
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const MAX_RESULTS_PER_FILE = 20;
+const REGEX_LINE_TIMEOUT_MS = 200;
 const MAX_RESULTS = 500;
 const MAX_LINE_LENGTH = 240;
 // Directories that never carry the document a user is looking for, and whose
@@ -17,47 +19,6 @@ const UTF8 = new TextDecoder('utf-8', { fatal: false });
 // The same extensions the workspace tree lists. Exported so the file-tree
 // operations and the search cannot drift apart.
 const isMarkdownFile = name => MARKDOWN_FILE.test(String(name ?? ''));
-
-/** Escape a literal query so it can be used inside a regular expression. */
-const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/**
- * Build the matcher for one query. `regex` lets a user write a real expression;
- * a malformed one falls back to a literal so the search never just fails.
- */
-function buildMatcher(query, { caseSensitive = false, regex = false } = {}) {
-  const text = String(query ?? '');
-  if (!text) return null;
-  const flags = caseSensitive ? 'g' : 'gi';
-  let expression;
-  if (regex) {
-    try { expression = new RegExp(text, flags); }
-    catch { expression = new RegExp(escapeRegExp(text), flags); }
-  } else expression = new RegExp(escapeRegExp(text), flags);
-  return { expression, test: line => { expression.lastIndex = 0; return expression.exec(line); } };
-}
-
-/**
- * Match ranges of one line. The cap only limits how many matches are recorded
- * per line: an expression that backtracks catastrophically still runs
- * synchronously inside the JavaScript engine and cannot be interrupted. `regex`
- * is a power-user option for the user's own folder, not a sandbox for hostile
- * input, which is why it is off by default.
- */
-function lineMatches(expression, line) {
-  const ranges = [];
-  expression.lastIndex = 0;
-  let match;
-  while ((match = expression.exec(line)) && ranges.length < MAX_RESULTS_PER_FILE) {
-    // A zero-width match (`^`, `\b`) still marks one character so the snippet
-    // has something to highlight; the loop then advances by hand.
-    const length = Math.max(1, match[0].length);
-    ranges.push([match.index, match.index + length]);
-    expression.lastIndex = match.index + length;
-    if (expression.lastIndex >= line.length) break;
-  }
-  return ranges;
-}
 
 /** Trim one line to a readable window around its first match. */
 function snippetOf(line, ranges) {
@@ -86,10 +47,40 @@ function searchText(source, matcher, { maxPerFile = MAX_RESULTS_PER_FILE } = {})
   for (let index = 0; index < lines.length && matches.length < maxPerFile; index++) {
     const ranges = lineMatches(matcher.expression, lines[index]);
     if (!ranges.length) continue;
-    const snippet = snippetOf(lines[index], ranges);
-    matches.push({ line: index + 1, column: ranges[0][0] + 1, ...snippet });
+    matches.push(searchHit(lines[index], index, ranges));
   }
   return matches;
+}
+
+function searchHit(line, index, ranges) {
+  return { line: index + 1, column: ranges[0][0] + 1, ...snippetOf(line, ranges) };
+}
+
+/** A worker can be stopped even while RegExp.exec is busy. */
+function matchRegexLine(query, line, caseSensitive) {
+  return new Promise(resolve => {
+    let worker;
+    try {
+      worker = new Worker(path.join(__dirname, 'search-worker.cjs'), {
+        workerData: { query, line, caseSensitive, regex: true }
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const finish = ranges => {
+      clearTimeout(timer);
+      resolve(ranges);
+    };
+    const fail = () => {
+      finish(null);
+      worker.terminate().catch(() => {});
+    };
+    const timer = setTimeout(fail, REGEX_LINE_TIMEOUT_MS);
+    worker.once('message', finish);
+    worker.once('error', fail);
+    worker.once('exit', () => finish(null));
+  });
 }
 
 /** Every Markdown file below `root`, skipping build output and dot folders. */
@@ -123,40 +114,50 @@ async function searchFolder(root, query, options = {}) {
     caseSensitive = false, regex = false, overrides = new Map(), token = { cancelled: false },
     maxPerFile = MAX_RESULTS_PER_FILE, maxResults = MAX_RESULTS, maxFileBytes = MAX_FILE_BYTES, drafts = []
   } = options;
-  const matcher = buildMatcher(query, { caseSensitive, regex });
-  const empty = { query: String(query ?? ''), files: [], total: 0, truncated: false, cancelled: false };
-  if (!matcher) return empty;
-  const files = [];
-  let total = 0, truncated = false;
-  const addMatches = (entry, source) => {
-    const matches = searchText(source, matcher, { maxPerFile: Math.min(maxPerFile, maxResults - total) });
+  const text = String(query ?? '');
+  const result = { query: text, files: [], total: 0, truncated: false, cancelled: false, skippedLarge: 0, skippedSlow: 0 };
+  if (!text) return result;
+  const matcher = regex ? null : buildMatcher(text, { caseSensitive });
+  const addMatches = async (entry, source) => {
+    const limit = Math.min(maxPerFile, maxResults - result.total);
+    const matches = regex ? [] : searchText(source, matcher, { maxPerFile: limit });
+    if (regex) {
+      const lines = String(source).replace(/\r\n?/g, '\n').split('\n');
+      for (let index = 0; index < lines.length && matches.length < limit && !token.cancelled; index++) {
+        const ranges = await matchRegexLine(text, lines[index], caseSensitive);
+        if (token.cancelled) break;
+        if (ranges === null) result.skippedSlow++;
+        else if (ranges.length) matches.push(searchHit(lines[index], index, ranges));
+      }
+    }
     if (!matches.length) return;
-    files.push({ ...entry, matches });
-    total += matches.length;
-    if (total >= maxResults) truncated = true;
+    result.files.push({ ...entry, matches });
+    result.total += matches.length;
+    result.truncated = result.total >= maxResults;
   };
   for (const { documentId, name, content } of drafts) {
-    if (token.cancelled) return { ...empty, total, files, cancelled: true };
-    if (truncated) break;
-    addMatches({ documentId, name, relative: '草稿' }, content);
+    if (token.cancelled || result.truncated) break;
+    await addMatches({ documentId, name, relative: '草稿' }, content);
   }
-  for (const file of root && !truncated ? await listSearchFiles(root) : []) {
-    if (token.cancelled) return { ...empty, total, files, cancelled: true };
+  for (const file of root && !result.truncated && !token.cancelled ? await listSearchFiles(root) : []) {
+    if (token.cancelled) break;
     let source = overrides instanceof Map ? overrides.get(file) : null;
     if (typeof source !== 'string') {
       const stat = await fs.stat(file).catch(() => null);
-      // A huge generated file would dominate one query.
-      if (!stat || !stat.isFile() || stat.size > maxFileBytes) continue;
+      if (!stat || !stat.isFile()) continue;
+      if (stat.size > maxFileBytes) { result.skippedLarge++; continue; }
       source = UTF8.decode(await fs.readFile(file).catch(() => Buffer.alloc(0)));
     }
-    addMatches({
+    if (token.cancelled) break;
+    await addMatches({
       path: file,
       name: path.basename(file),
       relative: path.relative(root, file).split(path.sep).join('/')
     }, source);
-    if (truncated) break;
+    if (result.truncated) break;
   }
-  return { query: String(query ?? ''), files, total, truncated, cancelled: false };
+  result.cancelled = !!token.cancelled;
+  return result;
 }
 
 // ── File-tree name validation ───────────────────────────────────────────────

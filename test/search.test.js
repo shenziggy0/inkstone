@@ -50,17 +50,23 @@ test('folder search groups matches, skips node_modules and oversized files', asy
     await fs.writeFile(path.join(root, 'node_modules', 'skip.md'), '共同关键词\n');
     await fs.mkdir(path.join(root, '.git'));
     await fs.writeFile(path.join(root, '.git', 'skip.md'), '共同关键词\n');
-    await fs.writeFile(path.join(root, 'big.md'), `共同关键词\n${'x'.repeat(64)}`);
+    await fs.writeFile(path.join(root, 'big.md'), `共同关键词\n${'x'.repeat(5 * 1024 * 1024)}`);
     await fs.writeFile(path.join(root, 'notes.txt'), 'nothing here\n');
 
     const result = await searchFolder(root, '共同关键词');
     assert.equal(result.cancelled, false);
     const names = result.files.map(file => file.relative).sort();
-    assert.deepEqual(names, ['a.md', 'big.md', 'sub/b.markdown']);
+    assert.deepEqual(names, ['a.md', 'sub/b.markdown']);
+    assert.equal(result.skippedLarge, 1);
     assert.ok(!names.some(name => name.includes('node_modules') || name.includes('.git') || name.endsWith('.txt')), 'node_modules / .git / 非 Markdown 文件不参与');
     const sub = result.files.find(file => file.relative === 'sub/b.markdown');
     assert.equal(sub.matches.length, 2);
-    assert.equal(result.total, 4);
+    assert.equal(result.total, 3);
+
+    const regex = await searchFolder(root, '共同关键[词]', { regex: true });
+    assert.deepEqual(regex.files, result.files);
+    assert.equal(regex.skippedLarge, 1);
+    assert.equal(regex.skippedSlow, 0);
 
     // A file over the size limit is skipped even when it matches.
     const limited = await searchFolder(root, '共同关键词', { maxFileBytes: 16 });
@@ -69,6 +75,25 @@ test('folder search groups matches, skips node_modules and oversized files', asy
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('a slow regex line times out and the next line can still match', async () => {
+  const drafts = [{ documentId: 'draft-1', name: '草稿', content: `${'a'.repeat(4096)}!\nneedle` }];
+  const result = await searchFolder(null, '^(a+)+$|needle', { regex: true, drafts });
+  assert.equal(result.skippedSlow, 1);
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.files[0].matches, [{ line: 2, column: 1, text: 'needle', ranges: [[0, 6]] }]);
+});
+
+test('cancelling during a regex match stops before the next line', async () => {
+  const token = { cancelled: false };
+  const drafts = [{ documentId: 'draft-1', name: '草稿', content: `${'a'.repeat(4096)}!\nneedle` }];
+  const pending = searchFolder(null, '^(a+)+$|needle', { regex: true, drafts, token });
+  setTimeout(() => { token.cancelled = true; }, 10);
+  const result = await pending;
+  assert.equal(result.cancelled, true);
+  assert.equal(result.total, 0);
+  assert.equal(result.skippedSlow, 0);
 });
 
 test('unsaved editor content overrides the bytes on disk', async () => {

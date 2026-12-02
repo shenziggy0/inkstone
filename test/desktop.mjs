@@ -66,6 +66,31 @@ try {
   assert.ok(welcomeShell.title && !welcomeShell.title.startsWith('•'), `窗口标题不应标记未保存，实际 ${welcomeShell.title}`);
   assert.deepEqual(welcomeShell.listed, ['欢迎使用.md'], '欢迎页应出现在侧栏的已打开文档中');
   console.log('STEP welcome page starts unmodified as 欢迎使用.md');
+  assert.equal(await page.locator('.brand-name').textContent(), '墨页');
+  assert.equal(await page.locator('.cm-content').getAttribute('spellcheck'), 'false', '没有设置文件时默认关闭拼写检查');
+  const boldParagraph = page.locator('.cm-content').getByText('点进这里的', { exact: false });
+  await page.locator('.cm-content strong').filter({ hasText: '粗体' }).click();
+  await page.waitForFunction(() => document.querySelector('.cm-content').textContent.includes('**粗体**'));
+  await page.locator('.cm-content').getByText('这是一篇可以直接编辑的示例。', { exact: false }).click();
+  assert.equal((await boldParagraph.textContent()).includes('**'), false, '点击下一段后星号应隐藏');
+  assert.equal(await page.locator('.tabbar').isVisible(), false, '只有欢迎页时隐藏标签栏');
+  await page.locator('.topbar [data-command="new"]').click();
+  const tabs = page.locator('#document-tabs');
+  const draftTab = tabs.getByRole('tab', { name: '未命名.md', exact: true });
+  await draftTab.waitFor();
+  assert.equal(await tabs.getByRole('tab').count(), 2);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('inkstone:command', 'trash'));
+  await page.locator('#notification').filter({ hasText: '还没保存成文件' }).waitFor();
+  assert.equal(await draftTab.getAttribute('aria-selected'), 'true', '提示后草稿应仍然打开');
+  await page.locator('.topbar [data-command="sidebar"]').click();
+  await page.locator('#side-articles').click();
+  await page.getByText('还没有文章', { exact: true }).waitFor();
+  await page.locator('.topbar [data-command="sidebar"]').click();
+  await tabs.getByRole('tab', { name: '欢迎使用.md', exact: true }).click();
+  assert.equal(await page.locator('#location').textContent(), '欢迎使用.md');
+  await tabs.getByRole('button', { name: '关闭 未命名.md', exact: true }).click();
+  await page.locator('.tabbar').waitFor({ state: 'hidden' });
+  console.log('STEP first-run bold reveal, second tab, welcome switching, and unsaved trash notice');
   if (process.platform !== 'darwin') {
     // One 64px row: the application topbar is the title bar, the native menu bar
     // is hidden and the system window buttons sit in a theme-aware overlay.
@@ -151,6 +176,7 @@ try {
   await page.keyboard.insertText(sample);
   await page.locator('.outline-item').filter({ hasText: 'Desktop verification' }).waitFor();
   await page.locator('[data-command="source"]').click();
+  assert.equal(await page.locator('[data-command="source"]').getAttribute('title'), '返回排版视图');
   console.log('STEP edit + source');
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
   assert.equal(await page.locator('.cm-placeholder').count(), 1);
@@ -984,6 +1010,7 @@ try {
   await page.locator('[data-command="open"]').click();
   await page.waitForFunction(name => document.querySelector('#location').textContent.includes(name), path.basename(fallbackPath));
   await page.waitForFunction(() => document.querySelector('.cm-editor')?.dataset.inkstoneLayout === 'source-fallback', null, { timeout: 120000 });
+  await page.locator('#notification').filter({ hasText: '这篇超过约 26 万字，已改为源码显示' }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll('.md-widget').length === 0, null, { timeout: 60000 });
   assert.equal(await page.locator('.cm-live-line').count(), 0, '超过上限后不应保留排版行');
   assert.equal(Number(await page.evaluate(() => document.querySelector('.cm-editor').dataset.inkstoneLength)), fallback.length,
@@ -3244,11 +3271,19 @@ try {
       // session after closing the last file before checking the welcome page.
       await firstRun.close();
     }
+    const savedSettings = path.join(welcomeEnv.INKSTONE_TEST_USER_DATA, 'settings.json');
+    const storedPreferences = JSON.parse(await fs.readFile(savedSettings, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return '{}';
+    }));
+    await fs.writeFile(savedSettings, JSON.stringify({ ...storedPreferences, spellcheck: true }));
     const secondRun = await electron.launch({ args: [project, '--no-sandbox', '--disable-gpu'], env: welcomeEnv });
     try {
       const secondPage = await secondRun.firstWindow();
       secondPage.setDefaultTimeout(20000);
       await secondPage.locator('.cm-content').waitFor();
+      assert.equal(await secondPage.locator('.cm-content').getAttribute('spellcheck'), 'true', '已有拼写检查设置必须继续生效');
+      assert.equal(JSON.parse(await fs.readFile(savedSettings, 'utf8')).spellcheck, true, '启动时必须保留已保存的偏好');
       await secondPage.waitForFunction(() => document.querySelector('#location').textContent === '欢迎使用.md', null, { timeout: 10000 });
       await secondRun.evaluate(({ dialog }) => {
         globalThis.__prompts = [];

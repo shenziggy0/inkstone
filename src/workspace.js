@@ -13,7 +13,7 @@ const formatGroups = [
 export function workspaceHTML(native, modKey) {
   return `<header class="topbar">
     <button class="app-menu-button" data-command="app-menu" aria-label="菜单" title="菜单">菜单</button>
-    <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="墨页" draggable="false"><span class="brand-name">Inkstone</span></div>
+    <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="墨页" draggable="false"><span class="brand-name">墨页</span></div>
     <div class="library-actions">${button('sidebar', '切换侧边栏', 'panel')}</div>
     <div class="document-location"><span id="location">未命名.md</span></div>
     <div class="top-actions">
@@ -52,6 +52,8 @@ export function workspaceHTML(native, modKey) {
         <button type="button" data-command="bold" data-selection-format>粗体</button>
         <button type="button" data-command="selection-link" data-selection-format>链接</button>
         <button type="button" data-command="heading-1" data-selection-format>标题</button>
+        <button type="button" data-command="table" data-selection-format>表格</button>
+        <button type="button" data-command="image" data-selection-format>图片</button>
         ${native ? '<button type="button" data-command="writing-note-add">留个续写提示</button><button type="button" data-command="copy-selection-image">复制为图片</button>' : ''}
       </div>
     </main>
@@ -98,7 +100,7 @@ export function preferencesHTML(prefs, themes) {
       <label class="setting-row">布局<select name="uiMode"><option value="typora" ${prefs.uiMode !== 'workbench' ? 'selected' : ''}>简洁写作</option><option value="workbench" ${prefs.uiMode === 'workbench' ? 'selected' : ''}>完整工作台</option></select></label>
       <label class="setting-row">正文字号<span class="setting-number"><input name="fontSize" type="number" min="12" max="30" value="${prefs.fontSize}" required>px</span></label>
       <label class="setting-row">正文宽度<span class="setting-number"><input name="lineWidth" type="number" min="560" max="1100" step="20" value="${prefs.lineWidth}" required>px</span></label>`)}
-    ${group('写作', 'type', switches([['focus', '专注模式'], ['typewriter', '打字机模式'], ['showFormatbar', '工作台排版工具栏'], ['spellcheck', '拼写检查'], ['headingNumbering', '标题自动编号'], ['mathNumbering', '公式自动编号']]))}
-    ${group('文件', 'folder', switches([['autoSave', '自动保存已命名的文件'], ['restoreSession', '启动时恢复上次的工作区']]) + `<div class="setting-path"><label for="pref-image-root">默认图片根目录</label><div><input id="pref-image-root" name="imageRoot" value="${escapeHTML(prefs.imageRoot || '')}" placeholder="使用文档中的图片根目录"><button type="button" data-pick-image-root>选择文件夹…</button></div></div>`)}
+    ${group('写作', 'type', switches([['focus', '专注模式'], ['typewriter', '打字机模式'], ['showFormatbar', '工作台排版工具栏（仅完整工作台可见）'], ['spellcheck', '拼写检查'], ['headingNumbering', '标题自动编号'], ['mathNumbering', '公式自动编号']]))}
+    ${group('文件', 'folder', switches([['autoSave', '自动保存已命名的文件'], ['restoreSession', '启动时恢复上次的工作区']]) + `<details class="setting-path"><summary>默认图片根目录</summary><div><input id="pref-image-root" name="imageRoot" aria-label="默认图片根目录" value="${escapeHTML(prefs.imageRoot || '')}" placeholder="使用文档中的图片根目录"><button type="button" data-pick-image-root>选择文件夹…</button></div></details>`)}
   </div><div class="dialog-actions"><button type="button" data-menu-command="themes-folder">打开主题文件夹</button><button class="primary" type="submit">保存设置</button></div></form>`;
 }

@@ -49,7 +49,11 @@ const compositionEffect = StateEffect.define();
 // performance tests tell a typeset document from the fallback. The benchmark
 // keeps a 220k document live (measured well inside its 150 ms/key budget) and
 // uses a document past this limit to cover the fallback path itself.
-const LIVE_PREVIEW_LIMIT = 260000;
+export const LIVE_PREVIEW_LIMIT = 260000;
+
+export function livePreviewFallbackMessage(length, sourceMode) {
+  return !sourceMode && length > LIVE_PREVIEW_LIMIT ? '这篇超过约 26 万字，已改为源码显示' : '';
+}
 // Keeps the whole document typeset while a cell edit moves from one cell to the
 // next: the commit rebuilds the widget, and without this the block holding the
 // caret would expand into source lines and the target cell would be gone.
@@ -1436,7 +1440,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     // are restored by applyEol() whenever text goes back out to disk.
     doc: toLf(doc.content),
     extensions: [
-      modeField, layoutMarker, preview, gutter.of([]), spelling.of(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'true', 'aria-label': 'Markdown 文档编辑器' })),
+      modeField, layoutMarker, preview, gutter.of([]), spelling.of(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'false', 'aria-label': 'Markdown 文档编辑器' })),
       // Windows binds redo to Mod-y in historyKeymap, so this is the only
       // Mod-Shift-z binding. It has to run ahead of the keymap: some
       // environments report Shift+Z as a lowercase "z", which makes the plain
