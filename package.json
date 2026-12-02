@@ -1,6 +1,6 @@
 {
   "name": "inkstone-editor",
-  "version": "0.1.3",
+  "version": "0.1.8",
   "private": true,
   "description": "墨页 — a local-first Markdown editor for macOS, Windows and Linux",
   "author": "Inkstone",
