@@ -17,6 +17,7 @@ export function workspaceHTML(native, modKey) {
     <div class="library-actions">${button('sidebar', '切换侧边栏', 'panel')}</div>
     <div class="document-location"><span id="location">未命名.md</span></div>
     <div class="top-actions">
+      <button type="button" class="palette-launcher" data-command="quick-open" aria-haspopup="dialog" title="搜索命令或文件">${icon('command')}<span>命令面板</span><kbd aria-hidden="true">${native && modKey === '⌘' ? '⇧⌘O' : modKey + 'P'}</kbd></button>
       <div class="glass-group milk-glass document-tools">
         ${button('new', '新建文档', 'compose')}${button('open', '打开文档', 'open')}
         <div class="editor-actions">${button('find', '查找与替换', 'search')}${button('source', '切换源码模式', 'code')}${button('save', '保存文档', 'save')}</div>
@@ -93,14 +94,14 @@ export function toolbarMenuHTML(sourceMode) {
 }
 
 export function preferencesHTML(prefs, themes) {
-  const switches = pairs => pairs.map(([key, label]) => `<label class="setting-row"><span>${label}</span><input type="checkbox" role="switch" name="${key}" ${prefs[key] ? 'checked' : ''}></label>`).join('');
+  const switches = pairs => pairs.map(([key, label, hint]) => `<label class="setting-row"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" role="switch" name="${key}" ${prefs[key] ? 'checked' : ''}></label>`).join('');
   const group = (name, glyph, rows) => `<fieldset><legend>${icon(glyph)}${name}</legend><div class="setting-list">${rows}</div></fieldset>`;
   return `<form id="preferences"><div class="preferences-scroll">
     ${group('外观', 'appearance', `<label class="setting-row">主题<select name="theme">${themes.map(([value, label]) => `<option value="${escapeHTML(value)}" ${prefs.theme === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}</select></label>
       <label class="setting-row">布局<select name="uiMode"><option value="typora" ${prefs.uiMode !== 'workbench' ? 'selected' : ''}>简洁写作</option><option value="workbench" ${prefs.uiMode === 'workbench' ? 'selected' : ''}>完整工作台</option></select></label>
       <label class="setting-row">正文字号<span class="setting-number"><input name="fontSize" type="number" min="12" max="30" value="${prefs.fontSize}" required>px</span></label>
       <label class="setting-row">正文宽度<span class="setting-number"><input name="lineWidth" type="number" min="560" max="1100" step="20" value="${prefs.lineWidth}" required>px</span></label>`)}
-    ${group('写作', 'type', switches([['focus', '专注模式'], ['typewriter', '打字机模式'], ['showFormatbar', '工作台排版工具栏（仅完整工作台可见）'], ['spellcheck', '拼写检查'], ['headingNumbering', '标题自动编号'], ['mathNumbering', '公式自动编号']]))}
+    ${group('写作', 'type', switches([['focus', '专注模式'], ['typewriter', '打字机模式'], ['showFormatbar', '排版工具栏', '仅在完整工作台中显示'], ['spellcheck', '拼写检查'], ['headingNumbering', '标题自动编号'], ['mathNumbering', '公式自动编号']]))}
     ${group('文件', 'folder', switches([['autoSave', '自动保存已命名的文件'], ['restoreSession', '启动时恢复上次的工作区']]) + `<details class="setting-path"><summary>默认图片根目录</summary><div><input id="pref-image-root" name="imageRoot" aria-label="默认图片根目录" value="${escapeHTML(prefs.imageRoot || '')}" placeholder="使用文档中的图片根目录"><button type="button" data-pick-image-root>选择文件夹…</button></div></details>`)}
   </div><div class="dialog-actions"><button type="button" data-menu-command="themes-folder">打开主题文件夹</button><button class="primary" type="submit">保存设置</button></div></form>`;
 }

@@ -1,67 +1,64 @@
-/* The manuscript follows the document theme. Floating controls use their
-   own light foreground and background together, including on dark paper. */
-:root, .milk-glass {
+/* The paper, window surround and floating controls have separate material roles. */
+:root {
   color-scheme: light;
-  --window-edge: #fbfbfb;
+  --window-edge: #f1f3f9;
   --color-paper: #fff;
   --color-surface: #fff;
-  --color-sidebar: #fbfbfb;
-  --color-subtle: #f3f3f4;
-  --color-hover: #ebebed;
+  --color-sidebar: #e9edf5;
+  --color-subtle: #eef1f7;
+  --color-hover: #e4e9f2;
   --color-title: #1d1d1f;
   --color-ink: #1d1d1f;
-  --color-secondary: #3c3c43;
-  /* A darker text role keeps small labels legible on white. */
-  --color-muted: #6b6b71;
-  --color-faint: #c2c2c7;
-  --color-rule: #eaeaea;
-  --color-strong-rule: #d6d6da;
-  --color-accent: #2f6feb;
-  --color-accent-hover: #2560d6;
+  --color-secondary: #3c475a;
+  --color-muted: #586577;
+  --color-faint: #a4afc0;
+  --color-rule: rgb(56 76 115 / .11);
+  --color-strong-rule: rgb(56 76 115 / .22);
+  --color-accent: #1763d7;
+  --color-accent-hover: #1356bf;
   --color-on-accent: #fff;
   --color-action-text: #255bc4;
-  --color-selected: #e8f0fe;
+  --color-selected: #e3edfe;
   --color-focus: #3b82f6;
   --color-error: #a12938;
   --color-success: #266d53;
+  --color-switch-on: var(--color-success);
   --color-warning: #96550b;
   --color-important: #7540be;
-  --color-code: #f3f3f4;
+  --color-code: #f4f6fa;
   --color-highlight: #fff0ad;
   --color-syntax-keyword: #8f3b89;
   --color-syntax-string: #1d6656;
   --color-syntax-number: #98500f;
   --color-syntax-function: #354faf;
-  --glass-fill: rgb(255 255 255 / .88);
-  --glass-line: #dedee0;
-  --glass-rim: rgb(255 255 255 / .96);
-  --color-shadow: rgb(0 0 0 / .10);
+  --color-shadow: rgb(34 51 86 / .11);
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --window-edge: #101011;
-  --color-paper: #141416;
-  --color-surface: #141416;
-  --color-sidebar: #101011;
-  --color-subtle: #222224;
-  --color-hover: #29292d;
-  --color-title: #f0efed;
-  --color-ink: #f0efed;
-  --color-secondary: #cfcecc;
-  --color-muted: #a3a3a8;
-  --color-faint: #74747c;
-  --color-rule: #2c2c2f;
-  --color-strong-rule: #414145;
-  --color-accent: #3672d6;
+  --window-edge: #12151c;
+  --color-paper: #1c202a;
+  --color-surface: #252b37;
+  --color-sidebar: #1a1e28;
+  --color-subtle: #2b3240;
+  --color-hover: #343e50;
+  --color-title: #f0f2f7;
+  --color-ink: #e2e6ee;
+  --color-secondary: #c4ccda;
+  --color-muted: #a3afc1;
+  --color-faint: #78859a;
+  --color-rule: rgb(194 209 234 / .12);
+  --color-strong-rule: rgb(194 209 234 / .24);
+  --color-accent: #306ad0;
   --color-accent-hover: #326ac6;
   --color-action-text: #9bc0ff;
-  --color-selected: #203451;
+  --color-selected: #263e61;
   --color-focus: #88b3ff;
   --color-error: #ff9ca6;
   --color-success: #7dd7ae;
+  --color-switch-on: #289261;
   --color-warning: #efbd83;
   --color-important: #c5a3f4;
-  --color-code: #222224;
+  --color-code: #262d39;
   --color-highlight: #5d5028;
   --color-shadow: rgb(0 0 0 / .28);
   --color-syntax-keyword: #e6a6df;
@@ -79,14 +76,19 @@
   --color-hover: #eee4d1; --color-selected: #e8dac1; --color-code: #f0e8d8;
 }
 :root {
-  --color-backdrop: rgb(12 12 14 / .28);
-  --shadow-float: 0 10px 28px rgb(0 0 0 / .10), 0 1px 3px rgb(0 0 0 / .08);
+  --color-backdrop: rgb(12 21 38 / .34);
+  --glass-fill: color-mix(in srgb, var(--color-surface) 86%, transparent);
+  --glass-line: var(--color-rule);
+  --glass-rim: color-mix(in srgb, var(--color-surface) 90%, transparent);
+  --shadow-paper: 0 2px 5px -3px var(--color-shadow), 0 9px 28px -13px var(--color-shadow);
+  --shadow-float: 0 2px 5px var(--color-shadow), 0 14px 36px var(--color-shadow);
   --font-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-display: var(--font-body);
   --font-code: 'SFMono-Regular', 'Cascadia Code', Menlo, Consolas, monospace;
   --space-xs: 4px; --space-sm: 8px; --space-md: 12px; --space-lg: 16px; --space-xl: 24px; --space-2xl: 32px; --space-3xl: 48px;
   --text-xs: 12px; --text-sm: 13px; --text-base: 13px; --text-md: 16px; --text-lg: 20px; --text-xl: 24px;
   --radius-sm: 8px; --radius-md: 10px; --radius-lg: 12px;
+  --radius-panel: 22px; --workspace-inset: 12px;
   --ease-out: cubic-bezier(.2,.75,.22,1);
   --ease-in: cubic-bezier(.4,0,.85,.4);
   --ease-in-out: cubic-bezier(.45,0,.22,1);

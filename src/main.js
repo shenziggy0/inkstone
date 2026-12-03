@@ -194,7 +194,7 @@ function drawSidebar() {
           <label class="checkbox-label"><input type="checkbox" data-search-option="regex"><span>正则</span></label>
           <label class="checkbox-label"><input type="checkbox" data-search-option="includeDrafts"><span>包含本窗口草稿</span></label>
         </div>
-        <p class="folder-search-summary" id="folder-search-summary"></p>
+        <p class="folder-search-summary" id="folder-search-summary" role="status"></p>
       </div><div class="folder-search-results" id="folder-search-results" role="list"></div>`;
       container.querySelector('#folder-search-input').value = searchState.query;
       for (const box of container.querySelectorAll('[data-search-option]')) box.checked = !!searchState[box.dataset.searchOption];

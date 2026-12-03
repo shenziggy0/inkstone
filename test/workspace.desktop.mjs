@@ -229,11 +229,51 @@ try {
   const legacyProfile = path.join(root, 'legacy-profile');
   await fs.mkdir(legacyProfile);
   await fs.writeFile(path.join(legacyProfile, 'settings.json'), JSON.stringify({ uiMode: 'workbench', sidebarVisible: false }));
-  app = await electron.launch({ args: [project, file], env: { ...env, INKSTONE_TEST_USER_DATA: legacyProfile } });
+  const openFiles = [file, firstDraft, secondDraft, ...treeDrafts];
+  app = await electron.launch({ args: [project, ...openFiles], env: { ...env, INKSTONE_TEST_USER_DATA: legacyProfile } });
   const upgraded = await app.firstWindow();
   await upgraded.waitForFunction(() => innerWidth > 760 && document.documentElement.dataset.ui === 'workbench' && document.querySelector('.cm-content'));
   assert.equal(await upgraded.locator('#writing-sidebar').isVisible(), false);
   console.log('PASS 旧版工作台沿用已保存的侧栏状态');
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(960, 480));
+  await upgraded.waitForFunction(count => document.querySelectorAll('.open-document').length === count, openFiles.length);
+  await upgraded.locator('.topbar [data-command="sidebar"]').click();
+  await upgraded.locator('#side-search').click();
+  await upgraded.locator('#folder-search-input').fill('山脊');
+  const hit = upgraded.locator('.search-hit').last();
+  await hit.scrollIntoViewIfNeeded();
+  assert.ok(await hit.evaluate(row => {
+    const visible = row.closest('#side-content').getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    return bounds.top >= visible.top - 1 && bounds.bottom <= visible.bottom + 1;
+  }), '480px 矮窗应能完整显示一条搜索命中');
+  await hit.click();
+  await upgraded.waitForFunction(() => document.querySelector('#location').textContent === '山间手记.md' && document.querySelector('#selection-status').textContent === '已选 2 字');
+  await upgraded.keyboard.press('ArrowRight');
+  await upgraded.keyboard.insertText('核对');
+  await upgraded.keyboard.press('Shift+ArrowLeft');
+  await upgraded.keyboard.press('Shift+ArrowLeft');
+  await upgraded.waitForFunction(() => document.querySelector('#save-status').dataset.state === 'dirty' && document.querySelector('#selection-status').textContent === '已选 2 字');
+
+  await upgraded.locator('#sidebar-resizer').focus();
+  for (let i = 0; i < 15; i++) await upgraded.keyboard.press('ArrowRight');
+  await upgraded.waitForFunction(() => document.querySelector('#sidebar-resizer').getAttribute('aria-valuenow') === '480');
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(800, 480));
+  await upgraded.waitForFunction(() => innerWidth === 800);
+  const actions = upgraded.locator('.status-actions');
+  assert.ok(await actions.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const pane = node.closest('.main-pane').getBoundingClientRect();
+    return bounds.left >= pane.left && bounds.right <= pane.right;
+  }), '窄写作区的两个状态栏按钮应完全可见');
+  const originalTheme = await upgraded.locator('html').getAttribute('data-theme');
+  await actions.locator('[data-command="theme"]').click();
+  await upgraded.waitForFunction(theme => document.documentElement.dataset.theme !== theme, originalTheme);
+  await actions.locator('[data-command="focus"]').click();
+  await upgraded.waitForFunction(() => document.body.classList.contains('focus-mode'));
+  assert.equal(await upgraded.locator('#selection-status').isVisible(), true);
+  console.log('PASS 矮窗多文稿搜索命中完整可见、窄写作区保留选区字数与主题和专注按钮');
 } finally {
   if (app) {
     const closed = app.waitForEvent('close');

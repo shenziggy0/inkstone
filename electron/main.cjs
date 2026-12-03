@@ -38,10 +38,10 @@ const TITLE_BAR_HEIGHT = 64;
 const TRASH_NAME = MAC ? '废纸篓' : '回收站';
 /** Match the renderer's chrome while the native window controls are visible. */
 const chromeTheme = () => preferences.theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : preferences.theme;
-const chromeColor = () => ({ dark: '#101011', sepia: '#f1ece2' })[chromeTheme()] || '#fbfbfb';
+const chromeColor = () => ({ dark: '#12151c', sepia: '#f1ece2' })[chromeTheme()] || '#f1f3f9';
 const titleBarOverlay = () => ({
   color: chromeColor(),
-  symbolColor: chromeTheme() === 'dark' ? '#f0efed' : '#1d1d1f',
+  symbolColor: chromeTheme() === 'dark' ? '#f0f2f7' : '#1d1d1f',
   height: TITLE_BAR_HEIGHT
 });
 // Reserved width of the native window buttons (minimise / maximise / close) so

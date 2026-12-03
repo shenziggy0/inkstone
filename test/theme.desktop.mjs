@@ -4,6 +4,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+function relativeLuminance(color) {
+  const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+  assert.ok(rgb, `开关应使用不透明的 RGB 色，实际为 ${color}`);
+  const [r, g, b] = rgb.slice(1).map(value => Number(value) / 255)
+    .map(s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 // Focused Electron check for the Typora CSS loader. The real GitHub / Night /
 // Newsprint files are exercised by an out-of-tree run; this committed fixture is
 // a self-authored minimal theme with the same shape (local import, woff2,
@@ -21,6 +29,7 @@ try {
   await fs.writeFile(path.join(themes, 'fonts', 'fixture.woff2'), 'fixture-font');
 }
 await fs.writeFile(path.join(themes, 'parts', 'extra.css'), ':root { --mermaid-theme: fixture; }\n');
+await fs.writeFile(path.join(themes, 'wide.css'), '#write { max-width: 1200px; }\n');
 await fs.writeFile(path.join(themes, 'fixture.css'), `@import "./parts/extra.css";
 @font-face { font-family: 'Fixture Serif'; src: url('./fonts/fixture.woff2') format('woff2'); }
 :root { --bg-color: #f4f1ea; --text-color: #1c2a30; }
@@ -59,6 +68,29 @@ try {
   await page.locator('.md-widget pre').waitFor();
   await page.locator('.md-widget table').waitFor();
   await page.locator('.md-widget blockquote').waitFor();
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 800));
+  await page.waitForFunction(() => innerWidth === 1280);
+  const paper = page.locator('.main-pane');
+  const manuscript = page.locator('#write');
+  const builtInPaperWidth = (await paper.boundingBox()).width;
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await page.locator('[data-command="settings"]').click();
+  const focusSwitch = page.getByRole('switch', { name: '专注模式' });
+  await focusSwitch.press('Space');
+  assert.equal(await focusSwitch.isChecked(), true, '空格键应开启专注模式开关');
+  const colors = await focusSwitch.evaluate(el => [
+    getComputedStyle(el).backgroundColor, getComputedStyle(el, '::before').backgroundColor
+  ]);
+  const [track, thumb] = colors.map(relativeLuminance);
+  const contrast = (Math.max(track, thumb) + 0.05) / (Math.min(track, thumb) + 0.05);
+  assert.ok(contrast >= 3, `深色开关滑块与轨道对比度过低：${contrast.toFixed(2)}:1`);
+  await focusSwitch.press('Space');
+  await page.locator('#preferences select[name="theme"]').selectOption('custom:wide.css');
+  await page.locator('#preferences button[type="submit"]').click();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#write')).maxWidth === '1200px');
+  assert.equal((await manuscript.boundingBox()).width, 1200, '简洁写作应允许自定义主题扩大正文宽度');
 
   await page.locator('[data-command="settings"]').click();
   await page.locator('#preferences select[name="theme"]').selectOption('custom:fixture.css');
@@ -101,6 +133,7 @@ try {
   });
   assert.equal(themeState.contentId, 'write');
   assert.equal(themeState.contentWidth, '720px');
+  assert.equal((await manuscript.boundingBox()).width, 720, '较窄的自定义正文宽度同样生效');
   assert.match(themeState.editorFont, /Fixture Serif/);
   assert.equal(themeState.editorBackground, 'rgb(244, 241, 234)');
   assert.equal(themeState.paperBackground, themeState.editorBackground);
@@ -185,6 +218,8 @@ try {
     h1: getComputedStyle(document.querySelector('.md-widget h1')).color
   }));
   assert.equal(restored.theme, 'light');
+  assert.equal((await paper.boundingBox()).width, builtInPaperWidth, '回到内置主题后应恢复原纸面宽度');
+  assert.equal((await manuscript.boundingBox()).width, 860, '内置主题使用偏好设置中的正文宽度');
   assert.equal(restored.background, 'rgb(255, 255, 255)');
   assert.equal(restored.h1, 'rgb(29, 29, 31)');
 

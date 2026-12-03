@@ -56,6 +56,16 @@ try {
   await page.locator('.topbar [data-command="sidebar"]').click();
   assert.equal(await page.locator('.sidebar').isVisible(), false, '侧栏仍应能一键收起');
   console.log('STEP default Typora-like chrome (title bar, typography, paper, sidebar toggle)');
+  // Tab inside CodeMirror indents the manuscript. The welcome actions must
+  // be reachable from the toolbar before keyboard navigation enters it.
+  await page.locator('.topbar [data-command="settings"]').focus();
+  for (const command of ['welcome-new', 'welcome-open']) {
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.command), command);
+  }
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#editor-host .cm-content').evaluate(el => el === document.activeElement), true);
+  assert.equal(await page.locator('#welcome-actions').isVisible(), true);
   // The welcome page is a pristine document, not an unsaved draft.
   const welcomeShell = await page.evaluate(() => ({
     location: document.querySelector('#location').textContent,
@@ -141,13 +151,14 @@ try {
     const darkOverlay = await app.evaluate(() => globalThis.__overlays.at(-1) || null);
     assert.ok(darkOverlay, '切换主题后必须调用 setTitleBarOverlay');
     assert.equal(darkOverlay.height, 64, '标题栏覆盖层高度应保持 64px');
-    assert.equal(darkOverlay.color, '#101011', `深色主题下窗口按钮区应改为深色，实际 ${JSON.stringify(darkOverlay)}`);
-    assert.ok(darkOverlay.symbolColor === '#f0efed', '深色模式下窗口按钮符号必须换色才可见');
+    const windowToken = name => page.evaluate(key => getComputedStyle(document.documentElement).getPropertyValue(key).trim(), name);
+    assert.equal(darkOverlay.color, await windowToken('--window-edge'), '深色窗口按钮区应与工具栏底色一致');
+    assert.equal(darkOverlay.symbolColor, await windowToken('--color-title'), '深色窗口按钮符号应跟随标题文字颜色');
     await page.locator('[data-command="theme"]').click();
     await page.locator('[data-command="theme"]').click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     const lightOverlay = await app.evaluate(() => globalThis.__overlays.at(-1));
-    assert.equal(lightOverlay.color, '#fbfbfb', '回到浅色主题后窗口按钮区颜色也要跟着回来');
+    assert.equal(lightOverlay.color, await windowToken('--window-edge'), '浅色窗口按钮区应与工具栏底色一致');
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       if (globalThis.__originalOverlay) win.setTitleBarOverlay = globalThis.__originalOverlay;
@@ -170,6 +181,7 @@ try {
   assert.ok(await page.locator('.formatbar').isVisible(), '工作台应恢复排版工具栏');
   assert.ok(await page.locator('.sidebar').isVisible(), '工作台应恢复侧栏');
   console.log('STEP switch back to the full workbench');
+  await page.getByRole('tab', { name: '大纲', exact: true }).click();
   await page.locator('.topbar [data-command="new"]').click();
   await page.locator('.cm-content').click();
   const sample = '# Desktop verification\n\n中文与 **Markdown**。\n\n$$\nE=mc^2\n$$\n\n```mermaid\nflowchart LR\n A[Input] --> B[Output]\n```\n\n- [ ] pending\n';
