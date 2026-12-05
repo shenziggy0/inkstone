@@ -4,6 +4,7 @@
   "private": true,
   "description": "墨页 — a local-first Markdown editor for macOS, Windows and Linux",
   "author": "Inkstone",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "electron/main.cjs",
   "desktopName": "inkstone.desktop",
   "type": "module",
@@ -27,6 +28,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "LICENSE",
       "package.json"
     ],
     "directories": {

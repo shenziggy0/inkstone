@@ -45,12 +45,14 @@ jobs:
             installer: |
               release/*.exe
               release/Windows安装说明.txt
+              release/LICENSE
           - os: macos-latest
             name: macos-arm64
             args: --mac dmg --arm64 --publish never
             installer: |
               release/*.dmg
               release/安装前请阅读 - Read Me.txt
+              release/LICENSE
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -133,10 +135,12 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx --no-install electron-builder ${{ matrix.args }}
 
-      - name: Stage install notes next to the installer
+      - name: Stage install notes and license next to the installer
         shell: bash
         run: |
           set -euo pipefail
+          cp LICENSE release/LICENSE
+          test -s release/LICENSE
           if [ "${{ matrix.name }}" = "macos-arm64" ]; then
             cp "docs/install/macOS安装说明.txt" "release/安装前请阅读 - Read Me.txt"
             test -s "release/安装前请阅读 - Read Me.txt"

@@ -36,6 +36,8 @@
 
 前往 [GitHub Releases](https://github.com/shenziggy0/inkstone/releases/latest) 下载最新版本。
 
+墨页仅授权个人非商业使用。完整条款见 [个人使用许可](LICENSE)。
+
 | 平台 | 当前发布渠道 | 安装方式 |
 | --- | --- | --- |
 | macOS Apple Silicon | ZIP（内含 DMG） | 解压后打开 DMG，按包内说明安装 |
