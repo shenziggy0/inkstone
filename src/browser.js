@@ -2,7 +2,7 @@
 export function browserBridge() {
   const docs = new Map();
   const create = (content, name = '未命名.md', dirty = !!content) => {
-    const doc = { id: crypto.randomUUID(), content, name, path: null, dirty };
+    const doc = { id: crypto.randomUUID(), content, name, path: null, dirty, savedContent: dirty ? '' : content };
     docs.set(doc.id, doc); return { ...doc };
   };
   const mac = navigator.platform.includes('Mac');
@@ -15,20 +15,31 @@ export function browserBridge() {
   const actions = {
     bootstrap: () => ({ documents: [], preferences: { theme: 'system', fontSize: 16, lineWidth: 860, autoSave: false, focus: false, typewriter: false, spellcheck: false, mathNumbering: false, headingNumbering: false, sidebarWidth: 240, zoomLevel: 0, windowBounds: null, windowMaximized: false, showFormatbar: true, uiMode: 'typora', sidebarVisible: false, workbenchSidebarVisible: true, pdfExport: { header: '', footer: '', pageNumbers: false, pageSize: 'css', landscape: false, margins: 'css' }, pdfPresets: [] }, platform: mac ? 'darwin' : 'win32', titleBar: { overlay: false, height: 64, controlsWidth: 0, trashName: mac ? '废纸篓' : '回收站' } }),
     newDocument: (content, name) => create(content, name || '未命名.md', name ? false : !!content),
-    updateDocument(id, content) { const doc = docs.get(id); doc.content = content; doc.dirty = true; return { ...doc }; },
+    updateDocument(id, content) {
+      const doc = docs.get(id);
+      doc.content = content;
+      doc.dirty = content !== doc.savedContent;
+      return { ...doc };
+    },
     async openDocument() {
       return new Promise(resolve => {
         const input = document.createElement('input'); input.type = 'file'; input.accept = '.md,.markdown,.txt'; input.multiple = true;
         input.oncancel = () => resolve([]);
         input.onchange = async () => {
           const opened = [];
-          for (const file of input.files) { const doc = create(await file.text()); doc.name = file.name; doc.dirty = false; Object.assign(docs.get(doc.id), doc); opened.push(doc); }
+          for (const file of input.files) opened.push(create(await file.text(), file.name, false));
           resolve(opened);
         };
         input.click();
       });
     },
-    saveDocument(id) { const doc = docs.get(id); download(doc.content, doc.name, 'text/markdown'); doc.dirty = false; return { ...doc }; },
+    saveDocument(id) {
+      const doc = docs.get(id);
+      download(doc.content, doc.name, 'text/markdown');
+      doc.savedContent = doc.content;
+      doc.dirty = false;
+      return { ...doc };
+    },
     closeDocument(id) { const doc = docs.get(id); if (doc.dirty && !confirm('关闭此文档？浏览器预览中的未保存内容会丢失。')) return false; docs.delete(id); return true; },
     settings: patch => patch,
     openExternal: url => { if (/^https?:/.test(url)) window.open(url, '_blank', 'noopener,noreferrer'); },

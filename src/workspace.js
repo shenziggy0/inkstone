@@ -13,12 +13,12 @@ const formatGroups = [
 export function workspaceHTML(native, modKey) {
   return `<header class="topbar">
     <button class="app-menu-button" data-command="app-menu" aria-label="菜单" title="菜单">菜单</button>
-    <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="墨页" draggable="false"><span class="brand-name">墨页</span></div>
-    <div class="library-actions">${button('sidebar', '切换侧边栏', 'panel')}</div>
-    <div class="document-location"><span id="location">未命名.md</span></div>
+    <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="墨页" draggable="false"><span class="brand-name">墨页</span><span class="brand-latin" lang="en">Inkstone</span></div>
+    <div class="library-actions"><button type="button" class="library-toggle" data-command="sidebar" aria-label="切换侧边栏" title="切换侧边栏">${icon('panel')}<span>文稿库</span></button></div>
+    <div class="document-location">${icon('file')}<span id="location">未命名.md</span></div>
     <div class="top-actions">
       <button type="button" class="palette-launcher" data-command="quick-open" aria-haspopup="dialog" title="搜索命令或文件">${icon('command')}<span>命令面板</span><kbd aria-hidden="true">${native && modKey === '⌘' ? '⇧⌘O' : modKey + 'P'}</kbd></button>
-      <div class="glass-group milk-glass document-tools">
+      <div class="glass-group document-tools">
         ${button('new', '新建文档', 'compose')}${button('open', '打开文档', 'open')}
         <div class="editor-actions">${button('find', '查找与替换', 'search')}${button('source', '切换源码模式', 'code')}${button('save', '保存文档', 'save')}</div>
       </div>
@@ -42,11 +42,17 @@ export function workspaceHTML(native, modKey) {
     <main class="main-pane" aria-label="写作区">
       <div class="tabbar"><div id="document-tabs" role="tablist" aria-label="打开的文档"></div>${button('new', '新建文档', 'plus')}${button('document-menu', '文档操作', 'more')}</div>
       <div class="formatbar" role="toolbar" aria-label="排版工具"><div class="format-tools">${formatGroups.map(group => group.map(args => button(...args)).join('')).join('<span class="divider" aria-hidden="true"></span>')}</div><span id="mode-label">即时渲染</span></div>
-      <div class="welcome-actions" id="welcome-actions" role="group" aria-label="开始写作" hidden>
-        <button data-command="welcome-new">${icon('compose')}写第一篇<kbd aria-hidden="true">${modKey}N</kbd></button>
-        <button data-command="welcome-open">${icon('open')}打开已有文档<kbd aria-hidden="true">${modKey}O</kbd></button>
+      <div class="manuscript-spread">
+        <section class="welcome-actions" id="welcome-actions" aria-label="开始写作" hidden>
+          <div class="desk-heading"><h2>写作台</h2><p>${native ? '本地 Markdown 编辑器' : 'Markdown 浏览器预览'}</p></div>
+          <div class="desk-actions">
+            <button data-command="welcome-new">${icon('compose')}写第一篇<kbd aria-hidden="true">${modKey}N</kbd></button>
+            <button data-command="welcome-open">${icon('open')}打开文稿<kbd aria-hidden="true">${modKey}O</kbd></button>
+          </div>
+        </section>
+        <div id="editor-host"></div>
+        <nav class="desk-index" aria-label="本篇目录"><h3>本篇目录</h3><div id="desk-outline"></div></nav>
       </div>
-      <div id="editor-host"></div>
       <div id="notification" class="milk-glass" role="alert" hidden></div>
       <footer class="statusbar"><div class="document-status"><span id="save-status" role="status">就绪</span><span id="breadcrumb" class="status-breadcrumb"></span></div><div class="reading-controls"><span id="selection-status"></span><span id="position">行 1，列 1</span><span id="statistics"></span><span id="encoding"></span><div class="status-actions">${button('focus', '专注模式', 'focus')}${button('theme', '切换主题', 'theme')}</div><button class="restore-tools icon-button" data-command="expand-tools" aria-label="展开写作工具" title="展开写作工具">${icon('more')}</button></div></footer>
       <div id="selection-tools" class="selection-tools milk-glass" role="toolbar" aria-label="选区操作" hidden>

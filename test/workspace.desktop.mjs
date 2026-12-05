@@ -51,6 +51,15 @@ try {
   await page.keyboard.press('ArrowRight');
   assert.equal(await page.locator('#side-files').getAttribute('aria-selected'), 'true');
   await page.keyboard.press('Home');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.locator('#writing-sidebar').evaluate(sidebar =>
+    Promise.allSettled(sidebar.getAnimations().map(animation => animation.finished)));
+  const searchTab = await page.locator('#side-search').boundingBox();
+  await page.locator('#side-files').click();
+  await page.waitForFunction(() => document.querySelector('#side-files').getAttribute('aria-selected') === 'true');
+  await page.mouse.click(searchTab.x + searchTab.width / 2, searchTab.y + searchTab.height / 2);
+  await page.waitForFunction(() => document.querySelector('#side-search').getAttribute('aria-selected') === 'true');
+  console.log('PASS 侧栏过渡期间可以点击其他标签');
   await page.locator('#sidebar-resizer').focus();
   const width = Number(await page.locator('#sidebar-resizer').getAttribute('aria-valuenow'));
   await page.keyboard.press('ArrowRight');

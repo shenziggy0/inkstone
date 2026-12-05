@@ -126,7 +126,8 @@ function updateChrome() {
   const doc = current(); if (!doc) return;
   const title = displayName(doc);
   const isWelcome = cleanWelcome(doc);
-  $('#welcome-actions').hidden = !isWelcome;
+  // Keep the page geometry stable while the example is being edited.
+  $('#welcome-actions').hidden = doc.id !== welcomeId || !!doc.path;
   document.title = `${doc.dirty ? '• ' : ''}${title} — 墨页`;
   // The filename remains visible even when the tab strip is folded away.
   $('#location').textContent = `${doc.dirty ? '• ' : ''}${title}`;
@@ -226,6 +227,15 @@ function drawSidebar() {
       <button data-file-op="refresh" title="刷新文件树" aria-label="刷新文件树">${icon('refresh')}</button>
     </div>` : '';
     container.innerHTML = toolbar + (folder ? renderEntries(folder.entries) || '<div class="empty-state">没有匹配的 Markdown 文件</div>' : '<div class="empty-state"><p>让文件留在自己的位置</p><small>打开一个文件夹，浏览其中的 Markdown 文档。</small><button class="primary" data-command="folder">打开文件夹</button></div>');
+  }
+  if (!$('#welcome-actions').hidden) {
+    const index = $('#desk-outline');
+    const outline = headings(current().content);
+    const key = JSON.stringify(outline);
+    if (index.dataset.outline !== key) {
+      index.dataset.outline = key;
+      index.innerHTML = outline.map(h => `<button data-line="${h.line}" style="--depth:${h.level - 1}">${escapeHTML(h.title)}</button>`).join('') || '<span>文稿中还没有标题</span>';
+    }
   }
   updateCurrentSection();
 }
@@ -531,11 +541,13 @@ function updateCurrentSection(lineNumber) {
   const line = lineNumber ?? state.doc.lineAt(state.selection.main.head).number;
   const section = outlineFor(doc.content).findLast(item => item.line <= line);
   $('#breadcrumb').textContent = section?.title || '';
-  const active = $('#side-content .outline-item[aria-current]');
-  const target = section && $(`#side-content .outline-item[data-line="${section.line}"]`);
-  if (active !== target) {
-    active?.removeAttribute('aria-current');
-    target?.setAttribute('aria-current', 'location');
+  for (const scope of ['#side-content .outline-item', '#desk-outline button']) {
+    const active = $(`${scope}[aria-current]`);
+    const target = section && $(`${scope}[data-line="${section.line}"]`);
+    if (active !== target) {
+      active?.removeAttribute('aria-current');
+      target?.setAttribute('aria-current', 'location');
+    }
   }
 }
 function captureSelection(doc = current()) {
@@ -1758,7 +1770,7 @@ async function runCommand(command, detail) {
           const locked = needsPandoc && !capabilities.installed;
           const label = ({ html: '网页 · HTML', png: '长图 · PNG', 'html-unstyled': '无样式 HTML' })[format] || format.toUpperCase();
           const description = descriptions[format] || (!needsPandoc ? '直接导出' : locked ? '需要 Pandoc（未安装）' : 'Pandoc 可用');
-          return `<button data-export="${format}" ${locked ? 'disabled aria-disabled="true"' : ''}><strong>${label}</strong><span>${description}</span></button>`;
+          return `<button data-export="${format}" ${locked ? 'disabled aria-disabled="true"' : ''}><strong>${label}</strong><span>${description}</span>${icon('chevron')}</button>`;
         };
         const options = formats.map(formatButton).join('');
         const note = !native
@@ -2044,7 +2056,18 @@ document.addEventListener('click', async event => {
     try { await writingNoteAction(writingNote); } catch (error) { notify(error.message, true); }
     return;
   }
-  const side = target?.closest?.('[data-side]'); if (side) { sideMode = side.dataset.side; drawSidebar(); return; }
+  const side = target?.closest?.('[data-side]');
+  if (side) {
+    if (sideMode === side.dataset.side) return;
+    sideMode = side.dataset.side;
+    const panel = $('#side-content');
+    if (event.detail && !reduceMotion.matches && panel.startViewTransition) {
+      // Keep the tabs clickable while the outgoing panel is still visible.
+      const transition = panel.startViewTransition(drawSidebar);
+      transition.ready.catch(() => {});
+    } else drawSidebar();
+    return;
+  }
   const close = target?.closest?.('[data-close]');
   if (close) {
     const list = close.closest('#open-documents, #document-tabs');
