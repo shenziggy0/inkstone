@@ -5,19 +5,12 @@ const MAX_RESULTS_PER_FILE = 20;
 /** Escape a literal query so it can be used inside a regular expression. */
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/**
- * Build the matcher for one query. `regex` lets a user write a real expression;
- * a malformed one falls back to a literal so the search never just fails.
- */
+/** Only literal mode escapes the query; invalid regexes must reach the caller. */
 function buildMatcher(query, { caseSensitive = false, regex = false } = {}) {
   const text = String(query ?? '');
   if (!text) return null;
   const flags = caseSensitive ? 'g' : 'gi';
-  let expression;
-  if (regex) {
-    try { expression = new RegExp(text, flags); }
-    catch { expression = new RegExp(escapeRegExp(text), flags); }
-  } else expression = new RegExp(escapeRegExp(text), flags);
+  const expression = new RegExp(regex ? text : escapeRegExp(text), flags);
   return { expression, test: line => { expression.lastIndex = 0; return expression.exec(line); } };
 }
 
@@ -38,9 +31,22 @@ function lineMatches(expression, line) {
 }
 
 if (parentPort) {
+  const { Script, createContext } = require('node:vm');
   const { query, line, caseSensitive, regex } = workerData;
   const { expression } = buildMatcher(query, { caseSensitive, regex });
-  parentPort.postMessage(lineMatches(expression, line));
+  // Only the trusted matching call is timed. Both the pattern and the line stay data.
+  const matchLine = new Script('lineMatches(expression, line)');
+  const context = createContext({ lineMatches, expression, line });
+  parentPort.once('message', () => {
+    let ranges;
+    try { ranges = matchLine.runInContext(context, { timeout: 200 }); }
+    catch (error) {
+      if (error.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
+      ranges = null;
+    }
+    parentPort.postMessage(ranges);
+  });
+  parentPort.postMessage('ready');
 }
 
 module.exports = { MAX_RESULTS_PER_FILE, escapeRegExp, buildMatcher, lineMatches };

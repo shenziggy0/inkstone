@@ -53,6 +53,8 @@ button[aria-pressed="true"], .topbar button[aria-expanded="true"] { color: var(-
 .export-button { gap: 6px; height: 40px; justify-content: center; padding: 0 16px; font-size: 13px; border-radius: 7px; }
 .export-button svg { width: 16px; }
 .export-button:is(:hover, :active), .primary:is(:hover, :active) { background: var(--color-accent-hover); opacity: 1; }
+.export-button.secondary { color: var(--color-secondary); background: var(--color-surface); border-color: var(--color-rule); }
+.export-button.secondary:is(:hover, :active) { background: var(--color-hover); }
 :is(.export-button, .primary, .welcome-actions button):focus-visible { outline-offset: 2px; }
 .app-menu-button, .overflow-action, .drawer-close, .sidebar-scrim, .restore-tools { display: none; }
 .frameless .topbar, .titlebar-overlay .topbar { -webkit-app-region: drag; }
@@ -285,9 +287,23 @@ input[role="switch"]:checked::before { transform: translateX(18px); }
 .context-menu { padding: 5px; border-radius: 16px; }
 .context-menu button { min-height: 36px; padding-block: 6px; border-radius: 10px; }
 .cm-editor .cm-panels { padding: 3px 6px; }
-.cm-editor .cm-search { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-right: 36px; }
-.cm-editor .cm-search input, .cm-editor .cm-search button { min-height: 28px; padding: 3px 7px; }
-.cm-editor .cm-search input[type="checkbox"] { min-height: 0; padding: 0; }
+.cm-editor .cm-panel.cm-search {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 4px 44px 4px 4px; font: var(--text-sm)/1.4 var(--font-body);
+}
+.cm-editor .cm-search .find-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.cm-editor .cm-search .find-row[hidden] { display: none; }
+.cm-editor .cm-search .find-row :is(input, button, label) { margin: 0; font: inherit; }
+.cm-editor .cm-search .find-row :is(.cm-textfield, button) { min-height: 32px; padding: 4px 8px; }
+.cm-editor .cm-search .cm-textfield { width: 12ch; }
+.cm-editor .cm-search .find-options label { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding-inline: 3px; }
+.cm-editor .cm-search .find-options input[type="checkbox"] { margin: 0; }
+.cm-editor .cm-search .find-status { color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+.cm-editor .cm-search .find-status:empty { display: none; }
+.cm-editor .cm-panel.cm-search button[name="close"] {
+  display: grid; place-items: center; width: 36px; height: 36px; top: 2px; right: 2px;
+  margin: 0; padding: 0; font: 18px/1 var(--font-body);
+}
 #notification { position: fixed; bottom: max(67px,calc(env(safe-area-inset-bottom) + 55px)); left: 50%; translate: -50% 0; width: max-content; max-width: min(600px,90vw); border-radius: var(--radius-lg); padding: 8px 14px; z-index: 100; font-size: 13px; color: var(--color-title); }
 #notification:not([hidden]) { animation: notice-in var(--dur-short) var(--ease-spring); }
 /* Informational notices can overlap the manuscript while the user is typing. */
@@ -349,11 +365,13 @@ input[role="switch"]:checked::before { transform: translateX(18px); }
   .pdf-preset-row { flex-wrap: wrap; }
   .pdf-preset-row input { flex-basis: 100%; }
 }
-/* Keep the open-file list scrollable while reserving room to read a search hit. */
+/* In short windows, give the active search and its first result the vertical space. */
 @media (max-height: 600px) {
   .library-heading { margin-block: 6px; }
   .sidebar-tabs { margin-bottom: 10px; }
   .open-documents { max-height: 23%; padding-bottom: 8px; }
+  .sidebar:has(#side-search[aria-selected="true"]) :is(.open-documents, .sidebar-footer) { display: none; }
+  .folder-search { gap: 4px; padding-bottom: 5px; }
   .sidebar-context { margin-top: 2px; }
   #side-content { min-height: min(88px, 22%); }
 }
@@ -452,6 +470,8 @@ body:not(.sidebar-hidden) .main-pane { --library-open: yes; }
 .export-details summary { cursor: pointer; padding: 7px 0; color: var(--color-title); }
 .export-result-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .folder-search-options { flex-wrap: wrap; }
+#literal-search { align-self: flex-start; min-height: 32px; padding: 0 8px; color: var(--color-action-text); background: var(--color-selected); }
+#folder-search-input[aria-invalid="true"] { border-color: var(--color-error); }
 .selection-tools {
   position: fixed;
   z-index: 8;

@@ -15,6 +15,12 @@ delete env.ELECTRON_RUN_AS_NODE;
 // where the Chromium sandbox and GPU process are unavailable.
 const app = await electron.launch({ args: [project, '--no-sandbox', '--disable-gpu'], env });
 const errors = [];
+// These scenarios switch away from a pristine example and then back to it.
+// The explicit New Tab command keeps it open; New Document replaces it.
+const openExtraTab = app => app.evaluate(({ Menu, BrowserWindow }) => {
+  const menu = Menu.getApplicationMenu().items.find(item => item.label === '文件');
+  menu.submenu.items.find(item => item.label === '新建标签').click(undefined, BrowserWindow.getAllWindows()[0]);
+});
 try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(15000);
@@ -84,7 +90,7 @@ try {
   await page.locator('.cm-content').getByText('这是一篇可以直接编辑的示例。', { exact: false }).click();
   assert.equal((await boldParagraph.textContent()).includes('**'), false, '点击下一段后星号应隐藏');
   assert.equal(await page.locator('.tabbar').isVisible(), false, '只有欢迎页时隐藏标签栏');
-  await page.locator('.topbar [data-command="new"]').click();
+  await openExtraTab(app);
   const tabs = page.locator('#document-tabs');
   const draftTab = tabs.getByRole('tab', { name: '未命名.md', exact: true });
   await draftTab.waitFor();
@@ -2691,7 +2697,7 @@ try {
     return [...node.querySelectorAll('button, label, input')].map(entry => entry.textContent || entry.getAttribute('aria-label') || entry.placeholder || '');
   });
   assert.equal(await page.locator('.cm-search button[name="close"]').getAttribute('aria-label'), '关闭', '查找面板关闭按钮应为中文');
-  for (const label of ['查找', '替换', '下一个', '上一个', '全部', '区分大小写', '正则表达式', '全词匹配', '全部替换']) {
+  for (const label of ['查找', '替换', '下一个', '上一个', '全选匹配', '区分大小写', '正则表达式', '全词匹配', '全部替换']) {
     assert.ok(searchLabels.includes(label), `查找面板应为中文：“${label}”，实际 ${JSON.stringify(searchLabels)}`);
   }
   assert.ok(!searchLabels.some(label => /^(next|previous|all|replace|replace all|match case|regexp|by word|close)$/i.test(String(label).trim())), `查找面板不得残留英文：${JSON.stringify(searchLabels)}`);
@@ -3243,7 +3249,7 @@ try {
       assert.equal(pristine.location, '欢迎使用.md', '欢迎页不应以未保存状态启动');
       assert.ok(!pristine.title.includes('•'), `窗口标题不应标记未保存：${pristine.title}`);
       assert.deepEqual(pristine.listed, ['欢迎使用.md']);
-      await firstPage.locator('.topbar [data-command="new"]').click();
+      await openExtraTab(firstRun);
       await firstPage.waitForFunction(() => document.querySelectorAll('#open-documents .open-document').length === 2, null, { timeout: 10000 });
       await firstRun.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('inkstone:command', 'quick-open'));
       await firstPage.locator('#quick-filter').waitFor();

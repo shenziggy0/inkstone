@@ -7,6 +7,7 @@ import { HighlightStyle, syntaxHighlighting, defaultHighlightStyle, bracketMatch
 import { tags } from '@lezer/highlight';
 import { search, searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { closeBrackets, closeBracketsKeymap, autocompletion } from '@codemirror/autocomplete';
+import { documentFindPanel } from './document-find.js';
 import { emojiCompletion } from './emoji.js';
 import { renderMarkdown, renderDocument, renderDiagrams, renderMath, escapeHTML, invalidateFenceLanguages, tableSourceRanges, mathNumberingEnabled } from './markdown.js';
 import { onLanguageLoaded } from './highlight.js';
@@ -1478,7 +1479,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       EditorView.lineWrapping, placeholder('开始写作，或输入 # 创建标题'),
       // Panel labels and prompts follow the Chinese interface.
       EditorState.phrases.of(CHINESE_PHRASES),
-      search({ top: true }),
+      search({ top: true, createPanel: documentFindPanel }),
       keymap.of([
         { key: 'ArrowDown', run: view => verticalBlockStep(view, true) },
         { key: 'ArrowUp', run: view => verticalBlockStep(view, false) },
@@ -1528,7 +1529,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
         // menu accelerator is never duplicated by a second key registration.
         ...(window.desktop && isMac ? [{ key: 'Mod-p', run: dispatch('quick-open') }] : []),
         ...(isMac ? [
-          { key: 'Mod-t', run: dispatch('new') },
+          { key: 'Mod-t', run: dispatch('new-tab') },
           { key: 'Mod-Alt-t', run: dispatch('table') },
           { key: 'Mod-Alt-c', run: dispatch('code') },
           { key: 'Mod-Alt-b', run: dispatch('math') },
@@ -1609,7 +1610,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       if (view.dom.isConnected) view.dispatch({ effects: refreshEffect.of(true) });
     },
     setSpellcheck(value) { view.dispatch({ effects: spelling.reconfigure(EditorView.contentAttributes.of({ id: 'write', spellcheck: String(value), 'aria-label': 'Markdown 文档编辑器' })) }); },
-    find() { openSearchPanel(view); view.focus(); },
+    find() { openSearchPanel(view); },
     setContent(value) {
       // A reload / history restore replaces the baseline the newline style is
       // rebuilt from, so later edits keep the file's own endings.

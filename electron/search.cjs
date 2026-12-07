@@ -7,7 +7,6 @@ const { Worker } = require('node:worker_threads');
 const { MAX_RESULTS_PER_FILE, escapeRegExp, buildMatcher, lineMatches } = require('./search-worker.cjs');
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const REGEX_LINE_TIMEOUT_MS = 200;
 const MAX_RESULTS = 500;
 const MAX_LINE_LENGTH = 240;
 // Directories that never carry the document a user is looking for, and whose
@@ -56,8 +55,8 @@ function searchHit(line, index, ranges) {
   return { line: index + 1, column: ranges[0][0] + 1, ...snippetOf(line, ranges) };
 }
 
-/** A worker can be stopped even while RegExp.exec is busy. */
-function matchRegexLine(query, line, caseSensitive) {
+/** The worker enforces its matching budget locally, independent of message latency. */
+function matchRegexLine(query, line, caseSensitive, token) {
   return new Promise(resolve => {
     let worker;
     try {
@@ -68,18 +67,18 @@ function matchRegexLine(query, line, caseSensitive) {
       resolve(null);
       return;
     }
-    const finish = ranges => {
-      clearTimeout(timer);
-      resolve(ranges);
-    };
     const fail = () => {
-      finish(null);
+      resolve(null);
       worker.terminate().catch(() => {});
     };
-    const timer = setTimeout(fail, REGEX_LINE_TIMEOUT_MS);
-    worker.once('message', finish);
+    // A cancelled search may have been waiting for this worker to start.
+    worker.once('message', message => {
+      if (message !== 'ready' || token.cancelled) return fail();
+      worker.once('message', resolve);
+      worker.postMessage('match');
+    });
     worker.once('error', fail);
-    worker.once('exit', () => finish(null));
+    worker.once('exit', () => resolve(null));
   });
 }
 
@@ -117,14 +116,15 @@ async function searchFolder(root, query, options = {}) {
   const text = String(query ?? '');
   const result = { query: text, files: [], total: 0, truncated: false, cancelled: false, skippedLarge: 0, skippedSlow: 0 };
   if (!text) return result;
-  const matcher = regex ? null : buildMatcher(text, { caseSensitive });
+  // Validate once before walking the folder; only workers execute regex matches.
+  const matcher = buildMatcher(text, { caseSensitive, regex });
   const addMatches = async (entry, source) => {
     const limit = Math.min(maxPerFile, maxResults - result.total);
     const matches = regex ? [] : searchText(source, matcher, { maxPerFile: limit });
     if (regex) {
       const lines = String(source).replace(/\r\n?/g, '\n').split('\n');
       for (let index = 0; index < lines.length && matches.length < limit && !token.cancelled; index++) {
-        const ranges = await matchRegexLine(text, lines[index], caseSensitive);
+        const ranges = await matchRegexLine(text, lines[index], caseSensitive, token);
         if (token.cancelled) break;
         if (ranges === null) result.skippedSlow++;
         else if (ranges.length) matches.push(searchHit(lines[index], index, ranges));

@@ -40,7 +40,7 @@ export function workspaceHTML(native, modKey) {
     </aside>
     <div class="sidebar-resizer" id="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="writing-sidebar" aria-label="调整侧边栏宽度" aria-valuemin="180" aria-valuemax="480"></div>
     <main class="main-pane" aria-label="写作区">
-      <div class="tabbar"><div id="document-tabs" role="tablist" aria-label="打开的文档"></div>${button('new', '新建文档', 'plus')}${button('document-menu', '文档操作', 'more')}</div>
+      <div class="tabbar"><div id="document-tabs" role="tablist" aria-label="打开的文档"></div>${button('new-tab', '新建标签', 'plus')}${button('document-menu', '文档操作', 'more')}</div>
       <div class="formatbar" role="toolbar" aria-label="排版工具"><div class="format-tools">${formatGroups.map(group => group.map(args => button(...args)).join('')).join('<span class="divider" aria-hidden="true"></span>')}</div><span id="mode-label">即时渲染</span></div>
       <div class="manuscript-spread">
         <section class="welcome-actions" id="welcome-actions" aria-label="开始写作" hidden>

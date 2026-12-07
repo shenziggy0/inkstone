@@ -46,6 +46,29 @@ try {
   await page.locator('.topbar [data-command="source"]').click();
   console.log('PASS 正文配图读取、真实文件打开、源码编辑、保存后逐字核对');
 
+  const searchInput = page.locator('#editor-host .cm-search [main-field]');
+  const openFind = [
+    () => page.locator('.topbar [data-command="find"]').click(),
+    () => app.evaluate(({ Menu, BrowserWindow }) => {
+      const items = Menu.getApplicationMenu().items.flatMap(item => item.submenu?.items || []);
+      items.find(item => item.label === '查找与替换').click(undefined, BrowserWindow.getAllWindows()[0]);
+    }),
+    () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+f' : 'Control+f')
+  ];
+  for (const open of openFind) {
+    await open();
+    await searchInput.waitFor();
+    await page.keyboard.insertText('石阶');
+    assert.equal(await searchInput.inputValue(), '石阶', '查找面板一打开，输入的字就应进入查询框');
+    await page.keyboard.press('Escape');
+    await searchInput.waitFor({ state: 'hidden' });
+    assert.ok(await page.locator('#editor-host .cm-content:visible').evaluate(el => el.contains(document.activeElement)));
+    assert.equal(await page.locator('#save-status').getAttribute('data-state'), 'saved');
+  }
+  await page.locator('.topbar [data-command="save"]').click();
+  assert.equal(await fs.readFile(file, 'utf8'), contents + '\n\n落笔，收稿。');
+  console.log('PASS 工具栏、原生菜单和快捷键查找都接收输入，Esc 回到正文，原稿逐字未变');
+
   await page.locator('.topbar [data-command="sidebar"]').click();
   await page.locator('#side-outline').focus();
   await page.keyboard.press('ArrowRight');

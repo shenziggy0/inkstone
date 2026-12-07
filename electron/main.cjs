@@ -550,7 +550,7 @@ function menuTemplate() {
     ...(mac ? [{ label: 'Inkstone', submenu: [{ role: 'about', label: '关于墨页' }, { type: 'separator' }, item('偏好设置…', 'CmdOrCtrl+,', 'settings'), item('打开主题文件夹…', null, 'themes-folder'), { type: 'separator' }, { role: 'services', label: '服务' }, { role: 'hide', label: '隐藏墨页' }, { role: 'hideOthers', label: '隐藏其他' }, { role: 'unhide', label: '全部显示' }, { type: 'separator' }, { label: '退出墨页', accelerator: 'Cmd+Q', click: () => quitAllWindows() }] }] : []),
     { label: '文件', submenu: [
       item('新建文档', 'CmdOrCtrl+N', 'new'),
-      item('新建标签', macKey('Cmd+T', 'CmdOrCtrl+Alt+N'), 'new'),
+      item('新建标签', macKey('Cmd+T', 'CmdOrCtrl+Alt+N'), 'new-tab'),
       item('新建窗口', 'CmdOrCtrl+Shift+N', 'new-window'),
       item('打开文档…', 'CmdOrCtrl+O', 'open'),
       // Typora's macOS key map gives ⌘⇧O to quick open, so opening a folder keeps

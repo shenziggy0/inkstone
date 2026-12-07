@@ -27,7 +27,7 @@ let capabilities = { installed: false, version: null, platform: '' }, imageConte
 let pendingTable = null, quickFiles = [];
 // Folder-wide search state. The query survives a sidebar redraw so results can
 // be updated without the input losing focus mid-typing.
-let searchState = { query: '', caseSensitive: false, regex: false, includeDrafts: true, results: null, busy: false, seq: 0, error: '' };
+let searchState = { query: '', caseSensitive: false, regex: false, includeDrafts: true, results: null, busy: false, seq: 0, error: '', regexError: '' };
 let searchTimer = 0;
 // Recent documents (menu + palette) and the debounced session snapshot.
 let recentFiles = [], lastSessionKey = '', quitting = false;
@@ -128,6 +128,7 @@ function updateChrome() {
   const isWelcome = cleanWelcome(doc);
   // Keep the page geometry stable while the example is being edited.
   $('#welcome-actions').hidden = doc.id !== welcomeId || !!doc.path;
+  $('.export-button').classList.toggle('secondary', isWelcome);
   document.title = `${doc.dirty ? '• ' : ''}${title} — 墨页`;
   // The filename remains visible even when the tab strip is folded away.
   $('#location').textContent = `${doc.dirty ? '• ' : ''}${title}`;
@@ -189,16 +190,21 @@ function drawSidebar() {
     // interrupted by the sidebar being redrawn after every result update.
     if (!container.querySelector('#folder-search-input')) {
       container.innerHTML = `<div class="folder-search">
-        <label class="filter-label"><span class="sr-only">搜索文档</span><input id="folder-search-input" type="search" placeholder="搜索文档…" autocomplete="off"></label>
+        <label class="filter-label"><span class="sr-only">搜索文档</span><input id="folder-search-input" type="search" placeholder="搜索文档…" autocomplete="off" aria-describedby="folder-search-summary"></label>
         <div class="folder-search-options">
           <label class="checkbox-label"><input type="checkbox" data-search-option="caseSensitive"><span>区分大小写</span></label>
           <label class="checkbox-label"><input type="checkbox" data-search-option="regex"><span>正则</span></label>
           <label class="checkbox-label"><input type="checkbox" data-search-option="includeDrafts"><span>包含本窗口草稿</span></label>
         </div>
         <p class="folder-search-summary" id="folder-search-summary" role="status"></p>
+        <button id="literal-search" type="button" hidden>按普通文本搜索</button>
       </div><div class="folder-search-results" id="folder-search-results" role="list"></div>`;
       container.querySelector('#folder-search-input').value = searchState.query;
       for (const box of container.querySelectorAll('[data-search-option]')) box.checked = !!searchState[box.dataset.searchOption];
+      container.querySelector('#literal-search').onclick = () => {
+        container.querySelector('[data-search-option="regex"]').click();
+        container.querySelector('#folder-search-input').focus();
+      };
       if (!$('#writing-sidebar').inert) container.querySelector('#folder-search-input').focus();
     }
     drawSearchResults();
@@ -244,20 +250,31 @@ function drawSidebar() {
 // only draws them. Unsaved documents are searched as the editor shows them.
 function scheduleSearch(delay = 220) {
   clearTimeout(searchTimer);
-  searchState.seq++;
-  searchTimer = setTimeout(() => { runFolderSearch().catch(error => notify(error.message, true)); }, delay);
-}
-
-async function runFolderSearch() {
-  const query = searchState.query;
   const seq = ++searchState.seq;
-  if ((!folder && !searchState.includeDrafts) || !query.trim()) {
-    searchState.results = null; searchState.busy = false; searchState.error = '';
+  const { query, regex, includeDrafts } = searchState;
+  searchState.results = null;
+  searchState.error = '';
+  searchState.regexError = '';
+  if (regex && query.trim()) {
+    try { new RegExp(query); }
+    catch (error) {
+      const detail = /unterminated character class/i.test(error.message)
+        ? '字符组缺少右方括号 ]。' : '请检查括号、转义符或量词。';
+      searchState.regexError = '正则表达式无效，' + detail;
+    }
+  }
+  if (searchState.regexError || (!folder && !includeDrafts) || !query.trim()) {
+    if (searchState.busy) api('cancelSearch').catch(() => {});
+    searchState.busy = false;
     drawSearchResults();
     return;
   }
   searchState.busy = true;
   drawSearchResults();
+  searchTimer = setTimeout(() => { runFolderSearch(query, seq).catch(error => notify(error.message, true)); }, delay);
+}
+
+async function runFolderSearch(query, seq) {
   const overrides = {};
   const drafts = [];
   for (const doc of documents.values()) {
@@ -296,6 +313,13 @@ function drawSearchResults() {
   const list = $('#folder-search-results');
   const summary = $('#folder-search-summary');
   if (!list || !summary) return;
+  $('#literal-search').hidden = !searchState.regexError;
+  $('#folder-search-input').setAttribute('aria-invalid', String(!!searchState.regexError));
+  if (searchState.regexError) {
+    summary.textContent = searchState.regexError;
+    list.replaceChildren();
+    return;
+  }
   if (!folder && !searchState.includeDrafts) {
     summary.textContent = '';
     list.innerHTML = '<div class="empty-state"><p>先打开一个文件夹</p><small>搜索会在当前文件夹的 Markdown 文档中进行。</small><button class="primary" data-command="folder">打开文件夹</button></div>';
@@ -306,7 +330,7 @@ function drawSearchResults() {
     : error ? error
     : !query.trim() ? '输入关键词开始搜索。'
     : !results ? ''
-    : results.total ? `在 ${results.files.length} ${results.files.some(file => file.documentId) ? '篇文稿' : '个文件'}中找到 ${results.total} 处${results.truncated ? '（结果已截断）' : ''}`
+    : results.total ? `${results.files.length} ${results.files.some(file => file.documentId) ? '篇文稿' : '个文件'}，显示 ${results.total} 行匹配${results.truncated ? '（结果已截断）' : ''}`
     : '没有找到匹配的内容。';
   if (!busy && !error && query.trim() && results) {
     const { skippedLarge = 0, skippedSlow = 0 } = results;
@@ -1659,17 +1683,17 @@ async function runCommand(command, detail) {
       case 'writing-note-add': await addWritingNote(); break;
       case 'undo': editor?.undo(); break;
       case 'redo': editor?.redo(); break;
-      case 'welcome-new': {
+      case 'welcome-new':
+      case 'new': {
         const example = current();
         const record = await api('newDocument', '');
-        if (cleanWelcome(example)) {
+        if (cleanWelcome(example) && await closeDocument(example.id, false)) {
           welcomeId = null;
-          await closeDocument(example.id, false);
         }
         await addDocument(record, true);
         break;
       }
-      case 'new': await addDocument(await api('newDocument', ''), true); break;
+      case 'new-tab': await addDocument(await api('newDocument', ''), true); break;
       case 'new-window': await api('newWindow'); break;
       case 'welcome-open':
       case 'open': await openDocuments(await api('openDocument')); break;
@@ -1829,7 +1853,7 @@ async function runCommand(command, detail) {
         const files = info ? flattenFiles(info.entries) : [];
         // Every open document is listed, saved or not, and wins over the copy
         // of the same file the folder tree would offer.
-        const opened = [...documents.values()].map(doc => ({ name: doc.name, path: doc.path || '', id: doc.id }));
+        const opened = [...documents.values()].map(doc => ({ name: displayName(doc), path: doc.path || '', id: doc.id }));
         const openedPaths = new Set(opened.map(doc => doc.path).filter(Boolean));
         // Recent files are searchable too, including ones outside the folder.
         const recent = recentFiles.filter(file => !openedPaths.has(file.path) && !files.some(entry => entry.path === file.path));
@@ -2196,7 +2220,12 @@ document.addEventListener('inkstone:table-move', event => {
 });
 // Command palette keyboard navigation.
 document.addEventListener('keydown', event => {
-  if (!$('#dialog').open || !$('#quick-results')) return;
+  if (!$('#dialog').open || !$('#quick-results') || event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    $('#dialog').close();
+    return;
+  }
   const items = quickItems();
   if (event.key === 'ArrowDown') { event.preventDefault(); quickIndex = Math.min(items.length - 1, quickIndex + 1); highlightQuick(); }
   else if (event.key === 'ArrowUp') { event.preventDefault(); quickIndex = Math.max(0, quickIndex - 1); highlightQuick(); }

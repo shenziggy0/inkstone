@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,9 +23,15 @@ test('case-sensitive matching can be switched on, and regex is opt-in', () => {
   assert.equal(searchText(source, buildMatcher('inkstone', { caseSensitive: true }))[0].ranges.length, 1);
   const regex = searchText('a1 b22 c333\n', buildMatcher('b\\d+', { regex: true }));
   assert.deepEqual(regex[0].ranges, [[3, 6]]);
-  // A malformed expression falls back to a literal instead of failing.
-  const fallback = searchText('x a+(y\n', buildMatcher('a+(', { regex: true }));
-  assert.deepEqual(fallback[0].ranges, [[2, 5]]);
+  assert.throws(() => buildMatcher('a+(', { regex: true }), SyntaxError);
+  const literal = searchText('x a+(y\n', buildMatcher('a+('));
+  assert.deepEqual(literal[0].ranges, [[2, 5]]);
+});
+
+test('invalid folder regex is rejected before examining documents', async () => {
+  const drafts = [{ documentId: 'draft-1', name: '清单', content: '[待办]' }];
+  await assert.rejects(searchFolder(null, '[', { regex: true, drafts }), SyntaxError);
+  assert.equal((await searchFolder(null, '[', { drafts })).total, 1);
 });
 
 test('long lines are windowed around the first match', () => {
@@ -83,6 +90,23 @@ test('a slow regex line times out and the next line can still match', async () =
   assert.equal(result.skippedSlow, 1);
   assert.equal(result.total, 1);
   assert.deepEqual(result.files[0].matches, [{ line: 2, column: 1, text: 'needle', ranges: [[0, 6]] }]);
+});
+
+test('slow worker startup and message dispatch do not consume the matching budget', () => {
+  // Delay the real worker's startup and then its first event-loop turn, when
+  // the match message has already been sent but matching has not yet begun.
+  const preload = `import { isMainThread } from 'node:worker_threads';
+    if (!isMainThread) {
+      await new Promise(resolve => setTimeout(resolve, 350));
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350));
+    }`;
+  const run = `const { searchFolder } = require('./electron/search.cjs');
+    const drafts = [{ documentId: '山路', name: '山路', content: '溪边有石阶。' }];
+    searchFolder(null, '石[阶]', { regex: true, drafts })
+      .then(result => console.log(JSON.stringify([result.total, result.skippedSlow])));`;
+  const output = execFileSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload), '-e', run],
+    { cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(output), [1, 0]);
 });
 
 test('cancelling during a regex match stops before the next line', async () => {
