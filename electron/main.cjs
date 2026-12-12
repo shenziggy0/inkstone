@@ -1264,10 +1264,14 @@ function registerHandlers() {
       const doc = findDocumentByPath(resolved);
       if (doc) return { kind: 'document', document: await moveDocumentFile(doc, next), entries: await currentFolderEntries() };
     }
-    const historyKeys = new Set(await fs.readdir(historyDirectory()).catch(error => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    }));
+    const historyKeys = new Set();
+    for (const directory of [historyDirectory(), store.backupDirectory]) {
+      const keys = await fs.readdir(directory).catch(error => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      for (const key of keys) historyKeys.add(key);
+    }
     const warnings = [];
     const noteKeys = await store.listWritingNoteKeys().catch(error => {
       warnings.push(`无法检查待迁移的留言：${error.message}`);

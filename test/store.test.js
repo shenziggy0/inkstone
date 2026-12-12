@@ -191,7 +191,7 @@ test('history is keyed by the document path, shared, and pruned to 50 versions',
     await store.save(first.id);
   }
   const key = store.historyKey(store.get(first.id));
-  const files = (await fs.readdir(path.join(store.historyDirectory, key))).filter(name => name.endsWith('-README.md'));
+  const files = (await fs.readdir(path.join(store.historyDirectory, key)));
   assert.equal(files.length, 50, `每个文件只保留最近 50 个版本，实际 ${files.length}`);
   const own = await store.listHistory(first.id);
   assert.equal(own.length, 50);
@@ -199,6 +199,94 @@ test('history is keyed by the document path, shared, and pruned to 50 versions',
   const other = await store.listHistory(second.id);
   assert.deepEqual(other, [], '另一个目录中的同名文件不得混入');
 });
+test('long names support first save, overwrite, history, reload and migration of old and new versions', async t => {
+  const { root, store } = await fixture(t);
+  for (const stem of ['a'.repeat(180), 'b'.repeat(220), '文'.repeat(83)]) {
+    const name = stem + '.md', file = path.join(root, name);
+    const doc = store.create('# 原文');
+    await store.save(doc.id, file);
+    await store.update(doc.id, '修改');
+    const saved = await store.save(doc.id);
+    assert.equal(saved.warnings, undefined);
+    assert.equal(await fs.readFile(file, 'utf8'), '修改');
+    const [version] = await store.listHistory(doc.id);
+    assert.ok(version.name.length < 64);
+    assert.ok(version.label.startsWith(name + ' · '));
+    assert.equal(await store.readHistory(version.dir, version.name), '# 原文');
+    await store.update(doc.id, '保留草稿');
+    const { discarded } = await store.reload(doc.id);
+    assert.equal(await fs.readFile(discarded, 'utf8'), '保留草稿');
+
+    const previous = path.join(store.historyDirectory, store.historyKey(saved));
+    const old = Date.now() + '-' + crypto.randomUUID() + '-original.md';
+    await fs.writeFile(path.join(previous, old), '旧版格式');
+    const next = path.join(root, crypto.randomUUID() + '.md');
+    await fs.rename(file, next);
+    await store.rekey(doc.id, next);
+    const entries = await store.listHistory(doc.id);
+    const versions = await Promise.all(entries.map(v => store.readHistory(v.dir, v.name)));
+    assert.deepEqual(versions.sort(), ['# 原文', '旧版格式']);
+  }
+  assert.equal((await fs.readdir(root)).some(name => name.endsWith('.tmp')), false);
+});
+
+test('Save As preserves an existing target byte-for-byte for new and already saved documents', async t => {
+  const { root, store } = await fixture(t);
+  const source = path.join(root, 'source.md'), target = path.join(root, 'target.md');
+  await fs.writeFile(source, '来源内容');
+  const original = '\uFEFF已有正文\r\n';
+  await fs.writeFile(target, original);
+  const first = store.create('草稿');
+  await store.save(first.id, target);
+  await store.close(first.id);
+  const second = await store.open(source);
+  await store.update(second.id, '新正文');
+  await store.save(second.id, target);
+  assert.equal(await fs.readFile(source, 'utf8'), '来源内容');
+  assert.equal(await fs.readFile(target, 'utf8'), '新正文');
+  const entries = await store.listHistory(second.id);
+  const versions = await Promise.all(entries.map(v => store.readHistory(v.dir, v.name)));
+  assert.deepEqual(versions.sort(), [original, '草稿'].sort());
+});
+
+test('an unusable history directory saves a recoverable copy and reports the fallback', async t => {
+  const { store, root } = await fixture(t), file = path.join(root, '文档.md');
+  await fs.writeFile(file, '原来');
+  await fs.writeFile(store.historyDirectory, '占位');
+  const doc = await store.open(file);
+  await store.update(doc.id, '最新');
+  const saved = await store.save(doc.id);
+  assert.match(saved.warnings.join(' '), /已保存.*历史.*恢复/);
+  assert.equal(saved.dirty, false);
+  assert.equal(await fs.readFile(file, 'utf8'), '最新');
+  assert.equal(await fs.readFile(store.historyDirectory, 'utf8'), '占位');
+  await store.close(doc.id);
+  const next = new DocumentStore(store.recoveryDirectory);
+  const reopened = await next.open(file);
+  const [entry] = await next.listHistory(reopened.id);
+  assert.match(entry.hint, /恢复/);
+  assert.equal(await next.readHistory(entry.dir, entry.name), '原来');
+  await fs.unlink(store.historyDirectory);
+  const moved = await next.save(reopened.id, path.join(root, '改名.md'), { moveSource: file => fs.rename(file, file + '.old') });
+  const [migrated] = await next.listHistory(moved.id);
+  assert.equal(await next.readHistory(migrated.dir, migrated.name), '原来');
+});
+
+test('if both backup locations fail, overwrite preserves disk and draft while Save As to a free path works', async t => {
+  const { store, root } = await fixture(t), file = path.join(root, 'note.md');
+  await fs.writeFile(file, '磁盘');
+  const doc = await store.open(file);
+  await store.update(doc.id, '草稿');
+  await fs.writeFile(store.historyDirectory, '占位');
+  await fs.writeFile(path.join(store.recoveryDirectory, 'history-backups'), '占位');
+  await assert.rejects(store.save(doc.id), /未覆盖.*另存/);
+  assert.equal(await fs.readFile(file, 'utf8'), '磁盘');
+  assert.equal(store.get(doc.id).dirty, true);
+  const copy = path.join(root, 'copy.md');
+  await store.save(doc.id, copy);
+  assert.equal(await fs.readFile(copy, 'utf8'), '草稿');
+});
+
 test('legacy history folders stay readable but only match the exact file name', async t => {
   const { root, store } = await fixture(t);
   const file = path.join(root, 'docs', 'a.md');

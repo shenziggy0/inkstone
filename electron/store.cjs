@@ -17,9 +17,10 @@ function decodeText(bytes) {
   if (content.includes('\0')) throw new Error('该文件不是 UTF-8 文本。');
   return content;
 }
-// Every history entry is `<epoch millis>-<uuid>-<original file name>`; parsing
-// the whole shape keeps `b-a.md` from matching the history of `a.md`.
-const HISTORY_ENTRY = /^(\d{10,16})-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})-(.+)$/;
+// Path-keyed snapshots need no original basename. Older snapshots still
+// carry one, and the mixed per-window folders require an exact name match.
+const HISTORY_ENTRY = /^(\d{10,16})-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:\.md|-(.+))$/;
+const snapshotName = (stamp = Date.now()) => `${stamp}-${crypto.randomUUID()}.md`;
 const HISTORY_LIMIT = 50;
 // Document ids double as folder names under `unsaved-assets/`, so they are
 // validated before ever being joined into a path.
@@ -46,7 +47,7 @@ async function missingAsNull(promise) {
 }
 
 async function atomicWrite(file, content) {
-  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomUUID()}.tmp`);
+  const temporary = path.join(path.dirname(file), `.inkstone-${crypto.randomUUID()}.tmp`);
   let handle;
   try {
     const mode = await fs.stat(file).then(s => s.mode).catch(() => 0o600);
@@ -76,6 +77,7 @@ class DocumentStore {
     this.recoveryDirectory = recoveryDirectory;
     this.historyDirectory = options.historyDirectory || path.join(path.dirname(recoveryDirectory), 'history');
     this.legacyHistoryRoot = options.legacyHistoryRoot || recoveryDirectory;
+    this.backupDirectory = path.join(this.legacyHistoryRoot, 'history-backups');
     this.unsavedAssetsDirectory = options.unsavedAssetsDirectory || null;
     this.writingNotesDirectory = options.writingNotesDirectory || path.join(path.dirname(this.historyDirectory), 'writing-notes');
     this.locks = new Map();
@@ -256,7 +258,8 @@ class DocumentStore {
     const directory = path.join(this.recoveryDirectory, 'discarded');
     await fs.mkdir(directory, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const file = path.join(directory, `${stamp}-${doc.name}`);
+    const label = Buffer.byteLength(doc.name) <= 190 ? doc.name : 'draft.md';
+    const file = path.join(directory, `${stamp}-${crypto.randomUUID()}-${label}`);
     await atomicWrite(file, doc.content);
     return file;
   }
@@ -284,7 +287,7 @@ class DocumentStore {
           const current = await missingAsNull(fs.readFile(previous));
           if (current === null || digest(current) !== doc.version) throw new Error('文件已被其他程序修改或删除。为避免覆盖，请另存为，或重新打开磁盘版本。');
           // Keep the accepted external revision when it differs from our baseline.
-          try { diskContent = decodeText(current); } catch { diskContent = null; }
+          diskContent = decodeText(current);
         }
         const opened = [...this.documents.values()].find(other => other.id !== id && other.path && pathKey(other.path) === pathKey(file));
         if (opened) throw new Error('目标文件已在另一个标签页打开，请选择其他名称。');
@@ -303,16 +306,17 @@ class DocumentStore {
           throw new Error(`图片未能迁移，文档未保存：${migration.unresolved.map(item => `${item.name}（${item.reason}）`).join('、')}`);
         }
         const relocation = relocateImageRoot(migration.content, sourcePath, file);
-        if (previous) {
-          if (doc.dirty) await this.writeHistory(doc, doc.savedContent);
-          if (diskContent !== null && diskContent !== doc.savedContent) await this.writeHistory(doc, diskContent);
+        const warnings = [];
+        // Save As leaves the source intact. Only snapshot files about to be
+        // overwritten or moved, so a new destination is always an escape route.
+        if (sameFile || moving) {
+          if (doc.dirty) await this.writeHistory(doc, doc.savedContent, warnings);
+          if (diskContent !== null && diskContent !== doc.savedContent) await this.writeHistory(doc, diskContent, warnings);
         }
-        if (moving) {
-          // A confirmed overwrite still retains the previous target version.
+        if (!sameFile) {
           const targetBytes = await missingAsNull(fs.readFile(file));
           if (targetBytes && !targetBytes.equals(Buffer.from(relocation.content))) {
-            const targetText = decodeText(targetBytes);
-            await this.writeHistory({ path: file, name: path.basename(file) }, targetText);
+            await this.writeHistory({ path: file, name: path.basename(file) }, decodeText(targetBytes), warnings);
           }
         }
         await atomicWrite(file, relocation.content);
@@ -322,7 +326,6 @@ class DocumentStore {
           savedContent: relocation.content, version: digest(Buffer.from(relocation.content)),
           dirty: false, recovered: false, sourcePath: null
         });
-        const warnings = [];
         if (previousKey) this.addWritingNoteTransfer(doc, previousKey, false);
         if (moving) {
           try {
@@ -388,8 +391,12 @@ class DocumentStore {
   async moveHistory(fromKey, toKey) {
     if (fromKey === toKey) return false;
     if (!/^[0-9a-f]{16}$/.test(fromKey) || !/^[0-9a-f]{16}$/.test(toKey)) throw new Error('历史目录键无效。');
-    const from = path.join(this.historyDirectory, fromKey);
-    const to = path.join(this.historyDirectory, toKey);
+    const backups = await this.moveHistoryIn(this.backupDirectory, fromKey, toKey);
+    return await this.moveHistoryIn(this.historyDirectory, fromKey, toKey) || backups;
+  }
+  async moveHistoryIn(root, fromKey, toKey) {
+    const from = path.join(root, fromKey);
+    const to = path.join(root, toKey);
     return withFileLocks([from, to], async () => {
       const entries = await missingAsNull(fs.readdir(from, { withFileTypes: true }));
       if (!entries) return false;
@@ -405,8 +412,8 @@ class DocumentStore {
           if (error.code !== 'EEXIST') throw error;
           const bytes = await fs.readFile(source);
           if ((await fs.readFile(destination)).equals(bytes)) continue;
-          const [, stamp, , name] = HISTORY_ENTRY.exec(entry.name);
-          await fs.copyFile(source, path.join(to, `${stamp}-${crypto.randomUUID()}-${name}`), constants.COPYFILE_EXCL);
+          const [, stamp] = HISTORY_ENTRY.exec(entry.name);
+          await fs.copyFile(source, path.join(to, snapshotName(stamp)), constants.COPYFILE_EXCL);
         }
       }
       for (const entry of versions) await missingAsNull(fs.unlink(path.join(from, entry.name)));
@@ -467,13 +474,30 @@ class DocumentStore {
     const resolved = path.resolve(doc.path);
     return digest(process.platform === 'win32' ? resolved.toLowerCase() : resolved).slice(0, 16);
   }
-  async writeHistory(doc, content) {
+  async writeHistory(doc, content, warnings) {
     if (!doc.path || typeof content !== 'string') return null;
-    const directory = path.join(this.historyDirectory, this.historyKey(doc));
-    await fs.mkdir(directory, { recursive: true });
-    const name = `${Date.now()}-${crypto.randomUUID()}-${doc.name}`;
-    await atomicWrite(path.join(directory, name), content);
-    await this.pruneHistory(directory);
+    const key = this.historyKey(doc);
+    const name = snapshotName();
+    const write = async root => {
+      const directory = path.join(root, key);
+      await fs.mkdir(directory, { recursive: true });
+      await atomicWrite(path.join(directory, name), content);
+      await this.pruneHistory(directory);
+    };
+    try {
+      await write(this.historyDirectory);
+    } catch (error) {
+      if (!warnings) throw error;
+      // Keep the previous bytes outside the draft JSON, which is retired
+      // after saving. A failed second write must never erase the only copy.
+      try { await write(this.backupDirectory); }
+      catch (backupError) {
+        throw new Error(`历史和恢复副本均无法写入，未覆盖“${doc.name}”。请另存为新文件。
+${error.message}
+${backupError.message}`);
+      }
+      warnings.push(`已保存正文，但“${doc.name}”的历史写入失败（${error.code || error.message}）。可在版本历史中查看恢复副本。`);
+    }
     return name;
   }
   async pruneHistory(directory, limit = HISTORY_LIMIT) {
@@ -502,7 +526,7 @@ class DocumentStore {
   async listHistory(id) {
     const doc = this.get(id);
     const entries = [];
-    const collect = async (base, directory, legacy) => {
+    const collect = async (base, directory, legacy, hint) => {
       const names = await fs.readdir(base).catch(() => []);
       for (const name of names) {
         const match = HISTORY_ENTRY.exec(name);
@@ -517,8 +541,8 @@ class DocumentStore {
         // name with the version time instead, and name the origin separately.
         entries.push({
           name, dir: directory, time,
-          label: `${match[3]} · ${new Date(time).toLocaleString('zh-CN')}`,
-          hint: legacy ? '旧版历史记录' : '当前文件',
+          label: `${match[3] || doc.name} · ${new Date(time).toLocaleString('zh-CN')}`,
+          hint: hint || (legacy ? '旧版历史记录' : '当前文件'),
           legacy
         });
       }
@@ -526,6 +550,7 @@ class DocumentStore {
     if (doc.path) {
       const key = this.historyKey(doc);
       await collect(path.join(this.historyDirectory, key), `new:${key}`, false);
+      await collect(path.join(this.backupDirectory, key), `legacy:history-backups/${key}`, false, '恢复副本');
     }
     await collect(path.join(this.legacyHistoryRoot, 'history'), 'legacy:history', true);
     for (const folder of await fs.readdir(this.legacyHistoryRoot).catch(() => [])) {
