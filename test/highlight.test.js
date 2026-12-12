@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PRELOADED_LANGUAGES, ensureLanguages, fenceLanguages, highlightCode,
-  isHljsLanguage, requestLanguage
+  isHljsLanguage, requestLanguage, onLanguageLoaded
 } from '../src/highlight.js';
 
 test('fenceLanguages lists every fenced label once, in order, and skips diagrams', () => {
@@ -82,4 +82,19 @@ test('a non-preloaded grammar arrives on demand and answers to its alias', async
   // Asking again is a no-op rather than a second load.
   assert.equal(requestLanguage('haskell'), null);
   assert.equal(await ensureLanguages('```haskell\nmain = 1\n```\n'), 0);
+});
+
+test('a common grammar is absent on startup and refreshes all aliases after one import', async () => {
+  assert.equal(isHljsLanguage('python'), false);
+  const notified = [];
+  const off = onLanguageLoaded((name, aliases) => notified.push(name, ...aliases));
+  try {
+    assert.equal(highlightCode('def f(): pass', 'py').pending, true);
+    assert.equal(requestLanguage('py3'), requestLanguage('python'));
+    await ensureLanguages('~~~py3\ndef f(): pass\n~~~');
+    for (const label of ['py', 'py3', 'python']) {
+      assert.ok(notified.includes(label));
+      assert.match(highlightCode('def f(): pass', label).html, /hljs-keyword/);
+    }
+  } finally { off(); }
 });

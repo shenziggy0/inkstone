@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   parser, prepareDocument, renderGroups, resetRenderCache, renderMath
 } from '../src/markdown.js';
+import { ensureMathEngine } from '../src/math-engine.js';
+
+await ensureMathEngine();
 
 /** One parse and one raw renderer pass; finalizeHTML() needs a DOM. */
 function render(source, mathNumbering = false) {

@@ -31,6 +31,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { liveBlock, documentLines, blockReveal } from '../src/live-preview.js';
 import { parser, groupTokens } from '../src/markdown.js';
+import { ensureMathEngine } from '../src/math-engine.js';
+
+await ensureMathEngine();
 
 // ── Text of the active block ────────────────────────────────────────────────
 

@@ -1,6 +1,6 @@
 import { createMarkdownParser } from '../electron/markdown-parser.mjs';
 import { highlightCode } from './highlight.js';
-import katex from 'katex';
+import { mathEngine, ensureMathEngine, onMathLoaded } from './math-engine.js';
 import DOMPurify from 'dompurify';
 import { readColumnWidths, injectColumnWidths } from './table.js';
 import { prepareMath, prepareStandaloneMath } from './math-labels.js';
@@ -194,8 +194,12 @@ parser.core.ruler.after('inline', 'math_labels', state => {
 // trust stays off and no user macro is enabled.
 function renderTeX(token, displayMode) {
   const content = token.math?.content ?? token.content;
+  if (!mathEngine) {
+    ensureMathEngine().catch(() => {}); // Keep the escaped formula readable on load failure.
+    return escapeHTML(content);
+  }
   try {
-    return katex.renderToString(content, { displayMode, throwOnError: false, trust: false });
+    return mathEngine.renderToString(content, { displayMode, throwOnError: false, trust: false });
   } catch (error) {
     return escapeHTML(`${content}:${error.message}`);
   }
@@ -591,6 +595,7 @@ export function globalSignature({ tokens = [], env = {}, documentId = '', widths
 // to every intermediate version of every block.
 const SIGNATURE_LIMIT = 8;
 const htmlCache = new Map();
+onMathLoaded(resetRenderCache);
 
 function cacheFor(signature) {
   let record = htmlCache.get(signature);
@@ -769,7 +774,7 @@ export function renderMath(source, options = {}) {
   if (!text) return { html: '', error: '公式为空。' };
   const prepared = prepareStandaloneMath(text, options);
   try {
-    return { html: katex.renderToString(prepared.content, { displayMode: true, throwOnError: true, trust: false, strict: false }), error: null };
+    return { html: mathEngine.renderToString(prepared.content, { displayMode: true, throwOnError: true, trust: false, strict: false }), error: null };
   } catch (error) {
     const message = String(error?.message || error).replace(/^KaTeX parse error:\s*/i, '');
     return { html: '', error: `公式语法错误：${message}` };

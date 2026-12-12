@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { headingForAnchor } from '../src/links.js';
 import * as markdown from '../src/markdown.js';
+import { ensureMathEngine } from '../src/math-engine.js';
+
+await ensureMathEngine();
 
 const { parser, headings, statistics } = markdown;
 

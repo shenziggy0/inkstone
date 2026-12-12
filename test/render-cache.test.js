@@ -4,6 +4,9 @@ import {
   parser, prepareDocument, renderGroups, resetRenderCache, globalSignature,
   headings, headingsFromTokens, tocItemsFromHeadings
 } from '../src/markdown.js';
+import { ensureMathEngine } from '../src/math-engine.js';
+
+await ensureMathEngine();
 
 // The live preview renders block by block against one shared parse. Node has no
 // DOM, so the finalizeHTML() step (DOMPurify) is replaced by the raw renderer

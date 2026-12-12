@@ -2,13 +2,12 @@ import './styles.css';
 import './workspace.css';
 import { workspaceHTML, toolbarMenuHTML, preferencesHTML, installSheetDrag } from './workspace.js';
 import { icon } from './icons.js';
-import 'katex/dist/katex.min.css';
+import { ensureMathEngine } from './math-engine.js';
 import { createEditor, LIVE_PREVIEW_LIMIT, livePreviewFallbackMessage } from './editor.js';
 import { escapeHTML, headings, statistics, draftTitleFromSource, renderMarkdown, renderSelectedMarkdown, renderDiagrams, refreshDiagrams, tableSourceRanges, setMathNumbering, setImageRootSetting, setFrontMatterImageRoot } from './markdown.js';
 import { replaceFrontMatterImageRoot } from '../electron/front-matter.mjs';
 import { parseTables, serializeTable, setCell, insertRow, removeRow, insertColumn, removeColumn, setAlignment, columnWidthEdit, tableMoveEdit } from './table.js';
 import { compareLines, renderDiffRows, POSITIONAL_DIFF_NOTE } from './diff.js';
-import { rewriteAssetReferences } from '../electron/asset-references.mjs';
 import { parseSections, moveSection } from './outline.js';
 import { welcome } from './welcome.js';
 import { ensureLanguages } from './highlight.js';
@@ -16,6 +15,11 @@ import { splitLinkTarget, headingForAnchor, safeDecode } from './links.js';
 import { browserBridge } from './browser.js';
 import { styledHTML, unstyledHTML, pngHTML, printHTML } from './export.js';
 import { EMOJI } from './emoji.js';
+
+// Exports may start before the first preview completed or from source mode.
+function ensureRenderers(source) {
+  return Promise.all([ensureLanguages(source), /\$|\\[[(]/.test(source) && ensureMathEngine()]);
+}
 
 const native = !!window.desktop;
 const bridge = window.desktop || browserBridge();
@@ -668,7 +672,7 @@ async function copySelectionImage() {
   target.className = 'print-document prose write-surface';
   try {
     await flush(doc);
-    await ensureLanguages(source);
+    await ensureRenderers(source);
     const html = renderSelectedMarkdown(source, doc.id, { from, to }, { chrome: false, mathNumbering });
     if (!html.trim()) throw new Error('选区没有可显示的内容。');
     target.innerHTML = html;
@@ -986,8 +990,9 @@ function focusActiveEditor(id) {
  * editor. Starting from the editor's own text keeps anything typed while the
  * save was in flight, and one minimal replacement stays undoable.
  */
-function applyAssetRewrites(doc, rewritten) {
+async function applyAssetRewrites(doc, rewritten) {
   if (!doc?.editor || !Array.isArray(rewritten) || !rewritten.length) return;
+  const { rewriteAssetReferences } = await import('../electron/asset-references.mjs');
   const before = doc.editor.text();
   const after = rewriteAssetReferences(before, rewritten);
   if (after === before) return;
@@ -1026,7 +1031,7 @@ function documentOperation(doc, action) {
 }
 
 async function applySavedDocument(doc, saved) {
-  applyAssetRewrites(doc, saved.rewritten);
+  await applyAssetRewrites(doc, saved.rewritten);
   applyImageRootRewrite(doc, saved.imageRootRewrite);
   doc.path = saved.path;
   doc.name = saved.name;
@@ -1579,7 +1584,7 @@ async function exportDocument(format) {
   // PDF carry the document body only.
   // Every language the document fences must be registered before the export is
   // serialised, otherwise a lazily loaded language would export unstyled.
-  await ensureLanguages(source);
+  await ensureRenderers(source);
   const target = $('#print-document'); target.innerHTML = renderMarkdown(source, doc.id, { chrome: false, mathNumbering: !!prefs.mathNumbering });
   await renderDiagrams(target);
   await document.fonts.ready;
@@ -1649,7 +1654,7 @@ async function runCommand(command, detail) {
         const source = selectedSource();
         // The export path waits for on-demand languages too, so the clipboard
         // copy matches what the editor shows.
-        await ensureLanguages(source);
+        await ensureRenderers(source);
         await api('writeClipboard', { text: source, html: renderMarkdown(source, activeId, { chrome: false, mathNumbering: !!prefs.mathNumbering }) });
       },
       'paste-plain': async () => { const text = await api('readClipboardText'); editor?.insert(String(text).replace(/\r\n/g, '\n')); },

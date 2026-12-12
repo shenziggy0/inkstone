@@ -7,46 +7,31 @@
 import hljs from 'highlight.js/lib/core';
 import plaintext from 'highlight.js/lib/languages/plaintext';
 import javascript from 'highlight.js/lib/languages/javascript';
-import typescript from 'highlight.js/lib/languages/typescript';
-import json from 'highlight.js/lib/languages/json';
-import bash from 'highlight.js/lib/languages/bash';
-import python from 'highlight.js/lib/languages/python';
-import java from 'highlight.js/lib/languages/java';
-import go from 'highlight.js/lib/languages/go';
-import rust from 'highlight.js/lib/languages/rust';
-import c from 'highlight.js/lib/languages/c';
-import cpp from 'highlight.js/lib/languages/cpp';
-import csharp from 'highlight.js/lib/languages/csharp';
-import css from 'highlight.js/lib/languages/css';
-import xml from 'highlight.js/lib/languages/xml';
-import markdown from 'highlight.js/lib/languages/markdown';
-import yaml from 'highlight.js/lib/languages/yaml';
-import sql from 'highlight.js/lib/languages/sql';
-import diff from 'highlight.js/lib/languages/diff';
 import { DIAGRAM_FENCE_LANGUAGES } from './diagrams.js';
 
-/**
- * Languages that are registered with the core at startup. Keeping this list
- * short is the whole point of the change; each entry costs bundle size in every
- * session, so it only holds what a README, a technical note or a code sample in
- * a Markdown file is likely to contain.
- */
-export const PRELOADED_LANGUAGES = [
-  'plaintext', 'javascript', 'typescript', 'json', 'bash', 'python', 'java',
-  'go', 'rust', 'c', 'cpp', 'csharp', 'css', 'xml', 'markdown', 'yaml', 'sql', 'diff'
-];
+// Keep the synchronous path for plain text and JavaScript. Other grammars
+// load on the first matching fence, including common languages like Python.
+export const PRELOADED_LANGUAGES = ['plaintext', 'javascript'];
+hljs.registerLanguage('plaintext', plaintext);
+hljs.registerLanguage('javascript', javascript);
 
-for (const [name, grammar] of Object.entries({
-  plaintext, javascript, typescript, json, bash, python, java, go, rust, c, cpp,
-  csharp, css, xml, markdown, yaml, sql, diff
-})) hljs.registerLanguage(name, grammar);
-
-/**
- * Everything else is fetched when a document names it. Each loader is a static
- * `import()` so the bundler emits one chunk per language; nothing here is part
- * of the main bundle. Adding a language means adding one line.
- */
 const LAZY = {
+  typescript: () => import('highlight.js/lib/languages/typescript'),
+  json: () => import('highlight.js/lib/languages/json'),
+  bash: () => import('highlight.js/lib/languages/bash'),
+  python: () => import('highlight.js/lib/languages/python'),
+  java: () => import('highlight.js/lib/languages/java'),
+  go: () => import('highlight.js/lib/languages/go'),
+  rust: () => import('highlight.js/lib/languages/rust'),
+  c: () => import('highlight.js/lib/languages/c'),
+  cpp: () => import('highlight.js/lib/languages/cpp'),
+  csharp: () => import('highlight.js/lib/languages/csharp'),
+  css: () => import('highlight.js/lib/languages/css'),
+  xml: () => import('highlight.js/lib/languages/xml'),
+  markdown: () => import('highlight.js/lib/languages/markdown'),
+  yaml: () => import('highlight.js/lib/languages/yaml'),
+  sql: () => import('highlight.js/lib/languages/sql'),
+  diff: () => import('highlight.js/lib/languages/diff'),
   apache: () => import('highlight.js/lib/languages/apache'),
   clojure: () => import('highlight.js/lib/languages/clojure'),
   coffeescript: () => import('highlight.js/lib/languages/coffeescript'),
@@ -96,6 +81,10 @@ const LAZY = {
 // so the handful of spellings authors actually type are listed here.
 const ALIASES = {
   js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', node: 'javascript',
+  cts: 'typescript', jsonc: 'json', json5: 'json', jsp: 'java', h: 'c',
+  'h++': 'cpp', hh: 'cpp', cxx: 'cpp', gyp: 'python', ipython: 'python',
+  rss: 'xml', atom: 'xml', xjb: 'xml', xsd: 'xml', xsl: 'xml', plist: 'xml', wsf: 'xml',
+  mkdown: 'markdown', mkd: 'markdown',
   ts: 'typescript', tsx: 'typescript', mts: 'typescript',
   sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash',
   py: 'python', py3: 'python',
@@ -162,21 +151,22 @@ export function highlightCode(code, language) {
  */
 export function requestLanguage(language) {
   const key = String(language || '').trim().toLowerCase();
-  const name = ALIASES[key] || key;
+  const name = Object.hasOwn(ALIASES, key) ? ALIASES[key] : key;
   if (hljs.getLanguage(name)) return null;
   if (failed.has(name)) return null;
   if (loading.has(name)) return loading.get(name);
+  if (!Object.hasOwn(LAZY, name)) return null;
   const load = LAZY[name];
-  if (!load) return null;
   const promise = load()
     .then(module => {
       const grammar = module?.default || module;
       if (typeof grammar !== 'function') throw new Error(`语言包无效：${name}`);
       hljs.registerLanguage(name, grammar);
-      // The grammar brings its own aliases, so `hs` starts working once
-      // `haskell` is loaded.
-      if (key !== name) hljs.registerLanguage(key, grammar);
-      for (const listener of listeners) { try { listener(name); } catch { /* a listener must not break the others */ } }
+      // A single pending import may serve several aliases. Refresh them all
+      // together, including labels the grammar does not register itself.
+      const aliases = Object.keys(ALIASES).filter(key => ALIASES[key] === name);
+      hljs.registerAliases(aliases, { languageName: name });
+      for (const listener of listeners) { try { listener(name, aliases); } catch { /* a listener must not break the others */ } }
       return true;
     })
     .catch(() => { failed.add(name); return false; });

@@ -11,6 +11,7 @@ import { documentFindPanel } from './document-find.js';
 import { emojiCompletion } from './emoji.js';
 import { renderMarkdown, renderDocument, renderDiagrams, renderMath, escapeHTML, invalidateFenceLanguages, tableSourceRanges, mathNumberingEnabled } from './markdown.js';
 import { onLanguageLoaded } from './highlight.js';
+import { ensureMathEngine, onMathLoaded } from './math-engine.js';
 import { linkAt } from './links.js';
 import { buildSourceMap, sourceOffsetAt, imageSourceOffset } from './source-map.js';
 import { inlineMarks } from './inline-marks.js';
@@ -883,19 +884,24 @@ const editorHighlightStyle = HighlightStyle.define(defaultHighlightStyle.specs.f
 /** A language finished loading: refresh the blocks that fence it. */
 const refreshEffect = StateEffect.define();
 const previewViews = new Set();
-onLanguageLoaded(language => {
+onLanguageLoaded((language, aliases) => {
   // Only the blocks that fence this language have different HTML now; the
   // render cache is invalidated for exactly those and every open editor is
   // asked to recompute, which leaves all other blocks' DOM untouched. The
   // editor-level parse cache has to go too, or it would hand the old HTML back
   // without asking the renderer again.
-  invalidateFenceLanguages([language]);
+  invalidateFenceLanguages([language, ...aliases]);
+  refreshPreviewViews();
+});
+onMathLoaded(refreshPreviewViews);
+
+function refreshPreviewViews() {
   blockCache = { key: '', blocks: [], tokens: [], document: null, math: null, footnoteHtml: '' };
   for (const view of previewViews) {
     if (!view.dom.isConnected) { previewViews.delete(view); continue; }
     view.dispatch({ effects: refreshEffect.of(true) });
   }
-});
+}
 
 // ── Live preview of a formula or diagram block being edited ────────────────
 // Typora shows the rendered result under the block the caret is in. The block
@@ -999,9 +1005,12 @@ class PreviewWidget extends WidgetType {
     body.className = 'md-live-preview-body';
     wrap.append(label, body);
     if (this.kind === 'math') {
-      const { html, error } = renderMath(this.renderSource || this.source);
-      if (error) body.innerHTML = `<p class="md-live-preview-error">${escapeHTML(error)}</p>`;
-      else body.innerHTML = html;
+      body.textContent = this.source;
+      ensureMathEngine().then(() => {
+        const { html, error } = renderMath(this.renderSource || this.source);
+        if (error) body.innerHTML = `<p class="md-live-preview-error">${escapeHTML(error)}</p>`;
+        else body.innerHTML = html;
+      }).catch(() => { body.textContent = '公式预览加载失败。'; });
     } else {
       const diagram = document.createElement('pre');
       diagram.className = this.kind === 'mermaid' ? 'mermaid' : 'diagram';
