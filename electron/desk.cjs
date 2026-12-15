@@ -18,6 +18,7 @@ class Desk {
     this.directory = path.join(directory, 'drafts');
     this.index = path.join(directory, 'desk.json');
     this.files = new Map();
+    this.resuming = new Set();
     this.days = {};
     this.pending = Promise.resolve();
   }
@@ -101,15 +102,22 @@ class Desk {
     return { ...record, writingNotes: storedNotes(record.writingNotes || []) };
   }
   async resume(store, id) {
-    const record = await this.readDraft(id);
-    const file = path.join(this.directory, id + '.json');
-    await fs.mkdir(store.recoveryDirectory, { recursive: true });
-    // Concurrent opens race on a single rename. Only the winner gets a tab.
-    await fs.rename(file, path.join(store.recoveryDirectory, id + '.json'));
-    const doc = { id, name: record.name, content: record.content, savedContent: '', version: null, path: null,
-      sourcePath: null, dirty: true, recovered: !!record.recovered, writingNotes: record.writingNotes };
-    store.documents.set(id, doc);
-    return { ...store.public(doc), desk: position(record.draftView) };
+    // All windows share this desk. On Windows two simultaneous renames can
+    // both succeed on the same open file, so claim the ID before any I/O.
+    if (this.resuming.has(id)) throw new Error('其他窗口正在打开此草稿。');
+    this.resuming.add(id);
+    try {
+      const record = await this.readDraft(id);
+      const file = path.join(this.directory, id + '.json');
+      await fs.mkdir(store.recoveryDirectory, { recursive: true });
+      await fs.rename(file, path.join(store.recoveryDirectory, id + '.json'));
+      const doc = { id, name: record.name, content: record.content, savedContent: '', version: null, path: null,
+        sourcePath: null, dirty: true, recovered: !!record.recovered, writingNotes: record.writingNotes };
+      store.documents.set(id, doc);
+      return { ...store.public(doc), desk: position(record.draftView) };
+    } finally {
+      this.resuming.delete(id);
+    }
   }
   async overview(store, recent) {
     const drafts = [];

@@ -36,6 +36,8 @@ test('草稿保留图片、续写提示和位置，同一草稿只能被一个�
   assert.equal(overview.drafts[0].notes[0].text,'核对配图');
   const attempts = await Promise.allSettled([desk.resume(store,id),desk.resume(other,id)]);
   assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1);
+  assert.match(attempts.find(r=>r.status==='rejected').reason.message, /其他窗口/);
+  assert.equal(Number(store.documents.has(id)) + Number(other.documents.has(id)), 1);
   const reopened = attempts.find(r=>r.status==='fulfilled').value;
   assert.equal(reopened.content,text);
   assert.equal(reopened.desk.cursor,2);
@@ -117,4 +119,15 @@ test('草稿或恢复目录不能完整扫描时不清理旧图，正常扫描�
   await pruneUnsavedAssets(dir);
   await fs.access(saved);
   await assert.rejects(fs.access(orphan), { code:'ENOENT' });
+});
+
+test('接管草稿遇到恢复目录写入失败，保留原稿并允许重试', async t => {
+  const {dir,desk,store} = await setup(t);
+  const {id} = store.create('待重试的草稿');
+  await desk.park(store,id);
+  const unavailable = path.join(dir, 'blocked');
+  await fs.writeFile(unavailable, '这个文件阻止同名目录创建');
+  await assert.rejects(desk.resume(new DocumentStore(unavailable), id));
+  assert.equal((await desk.readDraft(id)).content, '待重试的草稿');
+  assert.equal((await desk.resume(store,id)).content, '待重试的草稿');
 });
