@@ -1,22 +1,34 @@
-墨页（Inkstone）个人使用许可
+《墨页（Inkstone）》非商业使用许可
 
 墨页项目版权所有者保留所有权利。
 
-个人可以下载、安装、运行和编译墨页，仅用于自己的非商业用途。
-商业用途、组织或团队使用、转售和再分发须事先取得版权所有者的书面许可。
+版权所有者允许任何人仅为非商业目的下载、安装、运行、学习、复制、修改本项目及进行二次开发。
+未经版权所有者事先书面许可，禁止将本项目或其修改版、衍生版本用于商业目的，包括出售、转售、付费分发、集成到商业产品或用于提供收费服务。
+
+本许可仅适用于版权所有者有权授权的部分。第三方代码、依赖和素材仍适用各自的许可。
+其他权利人未授权变更的贡献仍适用原有条款。本许可自 1.0.0 版起适用，不变更旧版本的授权。
 适用法律允许的权利和例外不受本许可限制。
 
-随墨页提供的第三方组件继续适用各自的许可证。
-
-Inkstone Personal Use License
+Inkstone Noncommercial Use License
 
 All rights reserved by the Inkstone project copyright holders.
 
-Individuals may download, install, run, and build Inkstone solely for their
-own noncommercial use. Commercial use, use by organizations or teams,
-resale, and redistribution require prior written permission from the
-copyright holders. This license does not limit rights or exceptions
-provided by applicable law.
+The copyright holders permit anyone to download, install, run, study, copy,
+modify and further develop the project solely for noncommercial purposes.
+Commercial use of this project, its modifications or derivative works,
+including sale, resale, paid distribution, integration into commercial
+products and provision of paid services, requires prior written permission
+from the copyright holders.
 
-Third-party components distributed with Inkstone remain subject to their
-respective licenses.
+This license applies only to the portions the copyright holders have the
+right to license. Third-party code, dependencies and assets remain under
+their respective licenses. Contributions whose owners have not authorized
+a change remain under their original terms. This license applies from
+version 1.0.0 and does not change the terms of earlier releases.
+This license does not limit rights or exceptions provided by applicable law.
+
+第三方声明 / Third-party notices
+前端依赖的许可正文见应用内 dist/THIRD-PARTY-NOTICES.md。
+随附的 elkjs 0.12.1 适用 EPL-2.0，其源码可从以下地址获取。
+The source code of elkjs 0.12.1 is available under the Eclipse Public
+License 2.0 at https://github.com/kieler/elkjs/tree/0.12.1

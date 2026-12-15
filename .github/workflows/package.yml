@@ -46,6 +46,7 @@ jobs:
               release/*.exe
               release/Windows安装说明.txt
               release/LICENSE
+              release/THIRD-PARTY-NOTICES.md
           - os: macos-latest
             name: macos-arm64
             args: --mac dmg --arm64 --publish never
@@ -53,6 +54,7 @@ jobs:
               release/*.dmg
               release/安装前请阅读 - Read Me.txt
               release/LICENSE
+              release/THIRD-PARTY-NOTICES.md
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -141,6 +143,20 @@ jobs:
           set -euo pipefail
           cp LICENSE release/LICENSE
           test -s release/LICENSE
+          # Check the files inside the actual app as well as the release ZIP.
+          ASAR="$(find release -type f -path '*/[Rr]esources/app.asar' -print -quit)"
+          test -n "$ASAR"
+          node - "$ASAR" <<'NODE'
+          const fs = require('node:fs');
+          const asar = require('@electron/asar');
+          for (const file of ['LICENSE', 'dist/THIRD-PARTY-NOTICES.md']) {
+            const source = fs.readFileSync(file);
+            if (!source.length || !source.equals(asar.extractFile(process.argv[2], file))) {
+              throw new Error('安装包许可不一致：' + file);
+            }
+          }
+          NODE
+          cp dist/THIRD-PARTY-NOTICES.md release/
           if [ "${{ matrix.name }}" = "macos-arm64" ]; then
             cp "docs/install/macOS安装说明.txt" "release/安装前请阅读 - Read Me.txt"
             test -s "release/安装前请阅读 - Read Me.txt"

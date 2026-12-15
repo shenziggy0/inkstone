@@ -36,7 +36,7 @@
 
 前往 [GitHub Releases](https://github.com/shenziggy0/inkstone/releases/latest) 下载最新版本。
 
-墨页仅授权个人非商业使用。完整条款见 [个人使用许可](LICENSE)。
+自 1.0.0 起，墨页自有可授权部分允许非商业使用、学习、复制、修改和二次开发。商用须事先取得书面许可。第三方组件仍适用各自许可。详见 [非商业使用许可](LICENSE) 和应用内的 `dist/THIRD-PARTY-NOTICES.md`。
 
 | 平台 | 当前发布渠道 | 安装方式 |
 | --- | --- | --- |

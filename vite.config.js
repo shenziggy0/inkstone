@@ -3,7 +3,7 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   base: './',
-  build: { target: 'es2022' },
+  build: { target: 'es2022', license: { fileName: 'THIRD-PARTY-NOTICES.md' } },
   plugins: [{
     // texmath has a fallback require('katex') in addition to our parser's
     // explicit engine. Keep both out of the renderer's static imports while
