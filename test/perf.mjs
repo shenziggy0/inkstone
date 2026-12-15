@@ -96,8 +96,9 @@ try {
     return page.evaluate(() => window.__longTasks.splice(0));
   };
   const open = async target => {
-    await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, target);
-    await page.locator('[data-command="open"]').click();
+    await app.evaluate(({ BrowserWindow }, file) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('inkstone:command', 'open-recent', { path: file });
+    }, target);
     await page.waitForFunction(name => document.querySelector('#location').textContent.includes(name), path.basename(target));
     // Either layout is a valid document state. Waiting for the marker, not a
     // widget, is what makes the 220k source fallback observable at all.

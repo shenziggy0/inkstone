@@ -74,6 +74,8 @@ try {
   const paper = page.locator('.main-pane');
   const manuscript = page.locator('#write');
   const builtInPaperWidth = (await paper.boundingBox()).width;
+  const builtInHeading = await page.locator('.md-widget h1').first().evaluate(el => getComputedStyle(el).color);
+  assert.equal(builtInHeading, 'rgb(24, 35, 56)', '内置浅色主题的标题应使用墨蓝色');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await page.locator('[data-command="settings"]').click();
@@ -221,7 +223,7 @@ try {
   assert.equal((await paper.boundingBox()).width, builtInPaperWidth, '回到内置主题后应恢复原纸面宽度');
   assert.equal((await manuscript.boundingBox()).width, 860, '内置主题使用偏好设置中的正文宽度');
   assert.equal(restored.background, 'rgb(255, 255, 255)');
-  assert.equal(restored.h1, 'rgb(29, 29, 31)');
+  assert.equal(restored.h1, builtInHeading, '移除自定义主题后应恢复内置标题色');
 
   // Existing native-app custom CSS keeps targeting the real top bar, and a
   // `.prose p` selector keeps applying to the rendered blocks without a nested

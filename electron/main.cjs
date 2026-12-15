@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, protocol, net, session, clipboard, ClipboardItem, nativeImage, nativeTheme, screen } = require('electron');
+const { app, safeStorage, BrowserWindow, Menu, dialog, ipcMain, shell, protocol, net, session, clipboard, ClipboardItem, nativeImage, nativeTheme, screen } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL, fileURLToPath } = require('node:url');
@@ -9,6 +9,8 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { DocumentStore, atomicWrite, inside, listMarkdown, frontMatterImageRoot } = require('./store.cjs');
 const { parseAssetURL, resolveAssetFile, resolveDocumentLink, imageMime, unsavedAssetsDirectory, isNetworkPath, isNetworkFileURL, isExecutableExtension } = require('./assets.cjs');
 const { searchFolder, validateEntryName, isMarkdownFile } = require('./search.cjs');
+const { Desk, pruneUnsavedAssets } = require('./desk.cjs');
+const { registerResources, resourceFilename } = require('./resources.cjs');
 const { WorkspaceState, claimMacFolderAccessReset } = require('./session.cjs');
 const { parseDocumentPaths } = require('./argv.cjs');
 const { DEFAULT_PDF_EXPORT, normalizePdfExport, normalizePdfPresets, buildPdfPrintOptions, pdfPageCSS, checkPngSize, PNG_LIMITS } = require('./export-settings.cjs');
@@ -19,7 +21,9 @@ const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 if (process.env.INKSTONE_TEST_USER_DATA) app.setPath('userData', process.env.INKSTONE_TEST_USER_DATA);
 protocol.registerSchemesAsPrivileged([{ scheme: 'inkstone-asset', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
-let preferences = { theme: 'system', fontSize: 16, lineWidth: 860, autoSave: false, focus: false, typewriter: false, spellcheck: false, mathNumbering: false, headingNumbering: false, sidebarWidth: 240, zoomLevel: 0, windowBounds: null, windowMaximized: false, showFormatbar: true, uiMode: 'typora', sidebarVisible: false, workbenchSidebarVisible: true, restoreSession: true, uiDefaultsMigrated: false, imageRoot: '', pdfExport: { ...DEFAULT_PDF_EXPORT }, pdfPresets: [] };
+const desk = new Desk(app.getPath('userData'));
+let preferences = { reverseFiles: false, paragraphMoves: false, imageByDocument: false, pasteWebP: false, keepDrafts: true, dailyGoal: 500,
+  editorFont: 'system', toolbarStyle: 'standard', theme: 'system', fontSize: 16, lineWidth: 860, autoSave: false, focus: false, typewriter: false, spellcheck: false, mathNumbering: false, headingNumbering: false, sidebarWidth: 240, zoomLevel: 0, windowBounds: null, windowMaximized: false, showFormatbar: true, uiMode: 'typora', sidebarVisible: false, workbenchSidebarVisible: true, restoreSession: true, uiDefaultsMigrated: false, imageRoot: '', pdfExport: { ...DEFAULT_PDF_EXPORT }, pdfPresets: [] };
 // Recent documents / folders and the session restored at startup.
 const workspace = new WorkspaceState(app.getPath('userData'));
 const pendingFiles = [];
@@ -38,10 +42,10 @@ const TITLE_BAR_HEIGHT = 64;
 const TRASH_NAME = MAC ? '废纸篓' : '回收站';
 /** Match the renderer's chrome while the native window controls are visible. */
 const chromeTheme = () => preferences.theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : preferences.theme;
-const chromeColor = () => ({ dark: '#12151c', sepia: '#f1ece2' })[chromeTheme()] || '#f1f3f9';
+const chromeColor = () => ({ dark: '#12161f', sepia: '#f1ece2' })[chromeTheme()] || '#f1f3f9';
 const titleBarOverlay = () => ({
   color: chromeColor(),
-  symbolColor: chromeTheme() === 'dark' ? '#f0f2f7' : '#1d1d1f',
+  symbolColor: chromeTheme() === 'dark' ? '#edf2fa' : '#182338',
   height: TITLE_BAR_HEIGHT
 });
 // Reserved width of the native window buttons (minimise / maximise / close) so
@@ -177,36 +181,6 @@ async function resolveAsset(doc, src, imageRoot = undefined, decoded = false) {
 /** Delete the temporary image folder of one document, if it exists. */
 async function removeUnsavedAssets(id) {
   try { await fs.rm(unsavedAssetsFor(id), { recursive: true, force: true }); } catch { /* nothing to clean */ }
-}
-
-/**
- * Startup housekeeping: drop temporary image folders nobody can reference any
- * more. A folder is kept while a recovery copy still names its document id, so
- * an unsaved draft that survived a crash keeps its pictures.
- */
-async function pruneUnsavedAssets() {
-  const base = path.join(app.getPath('userData'), 'unsaved-assets');
-  const names = await fs.readdir(base).catch(() => []);
-  if (!names.length) return;
-  const referenced = new Set();
-  const collect = async directory => {
-    for (const entry of await fs.readdir(directory, { withFileTypes: true }).catch(() => [])) {
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) { if (entry.name.startsWith('window-')) await collect(file); continue; }
-      if (!entry.name.endsWith('.json')) continue;
-      referenced.add(entry.name.slice(0, -'.json'.length));
-      try { const record = JSON.parse(await fs.readFile(file, 'utf8')); if (record?.id) referenced.add(record.id); } catch { /* unreadable recovery copy */ }
-    }
-  };
-  await collect(path.join(app.getPath('userData'), 'recovery'));
-  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  for (const name of names) {
-    if (referenced.has(name)) continue;
-    const directory = path.join(base, name);
-    const stat = await fs.stat(directory).catch(() => null);
-    if (!stat || stat.mtimeMs > cutoff) continue;
-    await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
-  }
 }
 
 /** Never restore a window that would land off-screen on the current display. */
@@ -557,6 +531,8 @@ function menuTemplate() {
       // its explicit menu item (and the sidebar button) without stealing a key.
       item('打开文件夹…', mac ? null : 'CmdOrCtrl+Shift+O', 'folder'),
       item('在文件夹中搜索…', 'CmdOrCtrl+Shift+F', 'folder-search'),
+      item('写作台…', 'CmdOrCtrl+Shift+D', 'desk'),
+      item('收藏当前文稿', null, 'favorite'), item('放入草稿箱', null, 'park-draft'),
       { label: '最近打开', submenu: recentMenuTemplate() },
       // Quick open is ⌘⇧O on macOS and Ctrl+P on Windows / Linux; ⌘P stays
       // available through the editor's own key binding.
@@ -570,6 +546,8 @@ function menuTemplate() {
       item('在文件夹中显示', null, 'reveal'),
       item(`移到${TRASH_NAME}`, null, 'trash'),
       { type: 'separator' }, item('导入…', null, 'import'), item('导出…', 'CmdOrCtrl+Shift+E', 'export'),
+      item('排版与发布…', null, 'publish'), item('图片与引用…', null, 'resources'),
+      item('写作统计…', null, 'writing-stats'), item('AI 写作助手…', null, 'assistant'),
       item('查看保存历史…', null, 'history'),
       { type: 'separator' },
       ...(mac ? [] : [item('偏好设置…', 'CmdOrCtrl+,', 'settings'), item('打开主题文件夹…', null, 'themes-folder'), { label: '退出', click: () => quitAllWindows() }])
@@ -741,6 +719,7 @@ async function chooseOpen(candidate) {
 /** Remember a document for the recents menu and the OS jump list. */
 function rememberFile(record) {
   if (record?.path) {
+    record.desk = desk.files.get(record.path);
     workspace.recordFile(record.path);
     refreshMenuSoon();
     try { app.addRecentDocument(record.path); } catch { /* not supported on this platform */ }
@@ -820,7 +799,9 @@ async function moveDocumentFile(doc, target) {
 async function saveDocumentFile(doc, target, moveSource) {
   suppressed.add(doc.id);
   try {
+    const original = doc.path;
     const result = await store.save(doc.id, target, { migrateAssets: true, moveSource });
+    if (moveSource) await desk.move(original, result.path).catch(() => (result.warnings ||= []).push('写作位置迁移失败。'));
     rememberFile(result);
     notified.delete(doc.id);
     (contextStorage.getStore() || primary)?.misses.delete(doc.id);
@@ -836,6 +817,7 @@ async function updateWritingNote(id, change) {
   const current = store.documents.get(id);
   if (!current?.path) return note;
   const key = store.historyKey(current);
+  await desk.flag(current, 'notes', true).catch(() => {});
   for (const peer of liveContexts()) {
     if (peer === context || peer.win.webContents.isDestroyed()) continue;
     for (const doc of peer.store.documents.values()) {
@@ -1098,6 +1080,15 @@ async function printPdf(html, options) {
 }
 
 function registerHandlers() {
+  const services = { handle, getStore: () => store, win: () => win, dialog };
+  registerResources({ ...services, getRoot: () => root, getStores: () => liveContexts().map(c => c.store),
+    getImageRoot: () => preferences.imageRoot, resolveAsset, resourcePath, shell });
+  require('./publish.cjs').registerPublish({ ...services, captureExportPng, inlineExportAssets, printPdf });
+  require('./assistant.cjs').registerAssistant({ ...services, app, safeStorage });
+  handle('deskOverview', () => desk.overview(store, workspace.files()));
+  handle('deskTrack', (id, view, count) => desk.track(store.get(id), view, count));
+  handle('deskFlag', (id, flag, value) => desk.flag(store.get(id), flag, value));
+  handle('resumeDraft', id => desk.resume(store, id));
   handle('bootstrap', async () => {
     // The first window also collects recovery files left by secondary windows
     // from a previous crashed session. Live secondary windows keep separate
@@ -1133,7 +1124,7 @@ function registerHandlers() {
     const adopted = await adoptParentFolder(opened.at(-1));
     if (adopted) context.pendingFolder = null;
     return {
-      documents: [...recovered, ...(restored.documents || []), ...opened], preferences, platform: process.platform, recoveryCount: recovered.length,
+      secondary: context !== primary, documents: [...recovered, ...(restored.documents || []), ...opened], preferences, platform: process.platform, recoveryCount: recovered.length,
       // A document named on the command line / by a double click is activated
       // after the session has been restored.
       session: {
@@ -1280,6 +1271,7 @@ function registerHandlers() {
     const sidecarKeys = new Set([...historyKeys, ...noteKeys]);
     const sidecars = sidecarKeys.size ? await sidecarPaths(resolved, next, stat.isDirectory(), sidecarKeys) : [];
     await fs.rename(resolved, next);
+    await desk.move(resolved, next).catch(() => warnings.push('写作位置迁移失败。'));
     // Every document opened from inside a renamed folder keeps pointing at its
     // file: the bytes did not move relative to each other, so the text, the
     // dirty state and the disk version stay valid — only the path changes.
@@ -1400,13 +1392,18 @@ function registerHandlers() {
     await adoptParentFolder(saved);
     return saved;
   });
-  handle('closeDocument', async (id, includePath = false, noteAnchors = []) => {
+  handle('closeDocument', async (id, includePath = false, noteAnchors = [], park = false) => {
     const context = contextStorage.getStore() || primary;
     const doc = store.get(id);
     const warnings = [];
+    const canPark = !doc.path && !doc.sourcePath && doc.dirty && !doc.writingNoteTransfers?.length;
+    if (park || (canPark && context.quitting && preferences.keepDrafts && doc.name === '未命名.md' && !doc.recovered)) {
+      return desk.park(store, id);
+    }
     let persistAnchors = !doc.dirty;
     if (doc.dirty) {
-      const result = await dialog.showMessageBox(win, { type: 'question', message: `保存“${doc.path ? doc.name : doc.suggestedName || doc.name}”的更改？`, buttons: ['保存', '取消', '不保存'], defaultId: 0, cancelId: 1 });
+      const result = await dialog.showMessageBox(win, { type: 'question', message: `保存“${doc.path ? doc.name : doc.suggestedName || doc.name}”的更改？`, buttons: ['保存', '取消', '不保存', ...(canPark ? ['放入草稿箱'] : [])], defaultId: 0, cancelId: 1 });
+      if (result.response === 3 && canPark) return desk.park(store, id);
       if (result.response === 1) return false;
       if (result.response === 0) {
         const file = doc.path || await selectSave(doc);
@@ -1443,6 +1440,9 @@ function registerHandlers() {
       if (key === 'fontSize' && (!Number.isFinite(value) || value < 12 || value > 30)) continue;
       if (key === 'lineWidth' && (!Number.isFinite(value) || value < 560 || value > 1100)) continue;
       if (key === 'sidebarWidth' && (!Number.isFinite(value) || value < 180 || value > 480)) continue;
+      if (key === 'dailyGoal' && (!Number.isInteger(value) || value < 1 || value > 999999)) continue;
+      if (key === 'editorFont' && !['system', 'serif'].includes(value)) continue;
+      if (key === 'toolbarStyle' && !['standard', 'minimal'].includes(value)) continue;
       if (key === 'imageRoot') {
         // Optional app-wide fallback. Keep it a local path: a share or a
         // host-ful file URL must never be stored as an image root.
@@ -1561,9 +1561,12 @@ function registerHandlers() {
     const text = String(payload?.text ?? '');
     // Electron 45 models the clipboard after the W3C Clipboard API.
     if (typeof payload?.html === 'string') {
+      const html = payload.publishId
+        ? await inlineExportAssets(payload.html, payload.publishId, store.get(payload.publishId), { fonts: false })
+        : payload.html;
       await clipboard.write([new ClipboardItem({
         'text/plain': new Blob([text], { type: 'text/plain' }),
-        'text/html': new Blob([payload.html], { type: 'text/html' })
+        'text/html': new Blob([html], { type: 'text/html' })
       })]);
     } else await clipboard.writeText(text);
     return true;
@@ -1681,7 +1684,7 @@ function registerHandlers() {
       const source = resourcePath(store.get(id));
       const folder = path.join(source ? path.dirname(source) : unsavedAssetsFor(id), 'assets');
       await fs.mkdir(folder, { recursive: true });
-      const file = `${name.replace(/[^\p{L}\p{N}_-]/gu, '-')}-${crypto.randomUUID().slice(0, 8)}.${extension}`;
+      const file = resourceFilename(name, extension, preferences.imageByDocument ? source : null);
       await atomicWrite(path.join(folder, file), bytes);
       return `assets/${file}`;
     });
@@ -1779,7 +1782,7 @@ function registerHandlers() {
       html = await inlineExportAssets(html, id, doc, { fonts: format === 'html' });
       await atomicWrite(result.filePath, html);
     } else if (format === 'png') {
-      await atomicWrite(result.filePath, await captureExportPng(doc, html, request.width));
+      await atomicWrite(result.filePath, await captureExportPng(doc, html, request.width, { fitArticle: request.fitArticle === true }));
     } else if (format === 'pdf') {
       // Printing happens in an isolated window: the modal export dialog in the
       // editor window suppresses Chromium's document outline/tagging. Defaults
@@ -1912,6 +1915,7 @@ else {
     // Recent documents / folders and the previous session, before any window
     // asks for its bootstrap payload.
     await workspace.load();
+    await desk.load().catch(() => console.warn('未能读取写作台索引。文稿与草稿仍然保留。'));
     // The menu is built from the recents, so it is installed after loading them.
     installMenu();
     // One-time migration: the old 17px / 760px defaults predate Typora parity.
@@ -1933,7 +1937,10 @@ else {
         return net.fetch(pathToFileURL(file).href);
       } catch { return new Response('', { status: 404 }); }
     });
-    pruneUnsavedAssets().catch(() => {});
+    // Finish the scan before recovery can move a draft between directories.
+    await pruneUnsavedAssets(app.getPath('userData')).catch(() => {
+      console.warn('无法完整核对草稿和恢复目录，已跳过本次图片清理。');
+    });
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     registerHandlers(); installMenu();
     handle('drainPending', async () => {

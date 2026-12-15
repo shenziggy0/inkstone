@@ -3169,6 +3169,9 @@ try {
     const quitPage = await quitApp.firstWindow();
     quitPage.setDefaultTimeout(20000);
     await quitPage.locator('.cm-content').waitFor();
+    // Explicit save prompts are still available when automatic draft parking
+    // is disabled. test/desk.desktop.mjs covers the default restart path.
+    await quitPage.evaluate(() => window.desktop.settings({ keepDrafts: false }));
     // The welcome page is pristine and closing it asks nothing, so the quit
     // prompt needs a document with real unsaved text.
     await quitPage.locator('.topbar [data-command="new"]').click();

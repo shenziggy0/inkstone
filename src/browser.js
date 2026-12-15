@@ -63,7 +63,8 @@ export function browserBridge() {
     zoom: () => {}, fullscreen: () => {}, reopenClosed: () => [],
     writeClipboard: ({ text, html }) => {
       if (html && navigator.clipboard?.write) return navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
-      return navigator.clipboard?.writeText(text) ?? Promise.resolve();
+      if (!navigator.clipboard?.writeText) throw new Error('浏览器无法访问剪贴板，请选中文字后手动复制。');
+      return navigator.clipboard.writeText(text);
     },
     readClipboardText: () => navigator.clipboard?.readText() ?? Promise.resolve(''),
     capabilities: () => ({ installed: false, version: null, platform: navigator.platform }),

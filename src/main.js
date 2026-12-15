@@ -1,6 +1,13 @@
 import './styles.css';
 import './workspace.css';
-import { workspaceHTML, toolbarMenuHTML, preferencesHTML, installSheetDrag } from './workspace.js';
+import { installLinkPreview, offerLinkRepair } from './link-tools.js';
+import './paragraph.css';
+import { documentHref } from './completions.js';
+import { installInspector } from './inspector.js';
+import { moveParagraph, movedParagraphRange } from './paragraph.js';
+import { showDesk, showProgress, rememberView, restoreView, trackWriting } from './desk.js';
+import { openResources, preparePastedImage, installImageResize } from './resources.js';
+import { workspaceHTML, toolbarMenuHTML, preferencesHTML, previewPreferences, installSheetDrag } from './workspace.js';
 import { icon } from './icons.js';
 import { ensureMathEngine } from './math-engine.js';
 import { createEditor, LIVE_PREVIEW_LIMIT, livePreviewFallbackMessage } from './editor.js';
@@ -43,7 +50,12 @@ let welcomeId = null;
 let titleBarInfo = { overlay: false, height: 64, controlsWidth: 0, trashName: '废纸篓' };
 let appPlatform = '';
 const trashName = () => titleBarInfo.trashName || '废纸篓';
-const $ = selector => document.querySelector(selector);
+// UI selectors must not resolve into an identically named Markdown element.
+const $ = selector => {
+  const first = document.querySelector(selector);
+  if (!first?.closest('.md-widget')) return first;
+  return [...document.querySelectorAll(selector)].find(node => !node.closest('.md-widget')) || null;
+};
 const modKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 $('#app').innerHTML = workspaceHTML(native, modKey);
 installSheetDrag($('#dialog'));
@@ -94,6 +106,10 @@ async function api(name, ...args) {
   return result.value;
 }
 const current = () => documents.get(activeId);
+if (native) {
+  installImageResize(current);
+  installLinkPreview({ current, api });
+}
 const cleanWelcome = doc => doc && doc.id === welcomeId && !doc.dirty && !doc.path;
 function draftTitle(doc) {
   if (doc.path || doc.name !== '未命名.md') return doc.name;
@@ -112,6 +128,137 @@ function displayName(doc) {
   }
   return doc.disambiguatedTitle === title ? `${title}（${doc.draftNumber}）` : title;
 }
+const inspector = installInspector({ current, native, notify, openDocuments, api, flush, documents,
+  displayName, focus: focusActiveEditor, notesHTML: writingNotesRows });
+let inspectTimer;
+function refreshInspector() {
+  if ($('#inspector').hidden) return;
+  clearTimeout(inspectTimer);
+  inspectTimer = setTimeout(inspector.update, 160);
+}
+function cacheView(doc) {
+  if (!native || !doc || cleanWelcome(doc)) return;
+  return rememberView(doc, api).catch(error => notify(`记录写作进度失败。${error.message}`, true));
+}
+function scheduleView(doc) {
+  if (!native || cleanWelcome(doc)) return;
+  clearTimeout(doc.viewTimer);
+  doc.viewTimer = setTimeout(() => cacheView(doc), 800);
+}
+async function openDesk(command, snapshot) {
+  if (!native) return;
+  dismissCompactSidebar();
+  if (current()) await cacheView(current());
+  const data = snapshot || await api('deskOverview');
+  if (command === 'writing-stats') {
+    showProgress({ days: data.days, goal: prefs.dailyGoal, doc: current(), showDialog, setPreferences, notify });
+    return;
+  }
+  const open = [...documents.values()].filter(doc => !cleanWelcome(doc) && (doc.path || doc.dirty));
+  const resume = async row => {
+    if (row.active && documents.has(row.id)) activate(row.id, true);
+    else {
+      const record = row.draft ? await api('resumeDraft', row.id) : await api('openPath', row.path);
+      const id = await openDocuments(record);
+      if (id) focusActiveEditor(id);
+    }
+    if (!row.note) return;
+    const doc = current();
+    await loadWritingNotes(doc);
+    if (current() !== doc) return;
+    const note = doc.notes?.find(n => n.id === row.note.id);
+    const anchor = note && findWritingAnchor(doc.editor.text(), note.anchor);
+    if (!anchor) { notify('原文位置已变化，请在大纲中重新定位。'); return; }
+    doc.editor.view.dispatch({ selection: { anchor: anchor.from, head: anchor.to }, scrollIntoView: true });
+    doc.editor.view.focus();
+  };
+  showDesk({ data, open, showDialog, displayName, resume, notify }, {drafts:'draft','pending-notes':'note'}[command]);
+}
+
+function tabCommands(doc) {
+  return [
+    ['pin', doc.pinned ? '取消固定标签' : '固定标签'],
+    ...(documents.size > 1 ? [['tab-left','标签左移'],['tab-right','标签右移'],['close-others','关闭其他未固定标签']] : []),
+    ...(native && doc.path ? [['favorite',doc.favorite ? '取消收藏' : '收藏文稿']] : []),
+    ...(native && !doc.path && doc.dirty ? [['park-draft','放入草稿箱']] : []),
+    ...(native ? [['resources','图片与引用'],['desk','写作台']] : [])
+  ];
+}
+function orderTabs(rows) {
+  const sorted = rows.sort((a,b) => Number(b.pinned) - Number(a.pinned));
+  documents.clear();
+  for (const doc of sorted) documents.set(doc.id, doc);
+  updateChrome(); saveSession();
+  $('#document-tabs .active')?.scrollIntoView({ block:'nearest', inline:'nearest' });
+}
+async function manageTabs(command, id, targetId) {
+  const doc = documents.get(id);
+  if (!doc) return;
+  if (command === 'close-others') {
+    for (const other of [...documents.values()]) {
+      if (other !== doc && !other.pinned && !await closeDocument(other.id)) break;
+    }
+    return;
+  }
+  if (command === 'favorite' && !doc.path) { notify('请先保存文稿再收藏。'); return; }
+  if (command === 'favorite' || command === 'pin') {
+    const prop = command === 'pin' ? 'pinned' : 'favorite';
+    const next = !doc[prop];
+    if (doc.path && native) doc.desk = await api('deskFlag', id, prop, next);
+    doc[prop] = next;
+    if (command === 'favorite') { updateChrome(); return; }
+  }
+  const rows = [...documents.values()];
+  const from = rows.indexOf(doc);
+  if (command !== 'pin') {
+    const to = targetId ? rows.findIndex(d => d.id === targetId) : from + (command === 'tab-left' ? -1 : 1);
+    if (!rows[to] || rows[to].pinned !== doc.pinned) return;
+    rows.splice(from,1); rows.splice(to,0,doc);
+  }
+  orderTabs(rows);
+}
+const tabStrip = $('#document-tabs');
+let draggingTab;
+tabStrip.addEventListener('dragstart', event => {
+  const tab = event.target.closest('.document-tab');
+  if (!tab) return;
+  draggingTab = tab.firstElementChild.dataset.document;
+  event.dataTransfer.setData('application/x-inkstone-tab', draggingTab);
+  event.dataTransfer.effectAllowed = 'move';
+});
+function clearTabDrop() {
+  tabStrip.querySelector('.tab-drop')?.classList.remove('tab-drop');
+}
+tabStrip.addEventListener('dragover', event => {
+  if (!draggingTab) return;
+  event.preventDefault(); clearTabDrop();
+  event.target.closest('.document-tab')?.classList.add('tab-drop');
+});
+tabStrip.addEventListener('drop', event => {
+  if (!draggingTab) return;
+  event.preventDefault();
+  const to = event.target.closest('.document-tab')?.firstElementChild.dataset.document;
+  clearTabDrop();
+  if (to) manageTabs('move', draggingTab, to);
+  draggingTab = null;
+});
+tabStrip.addEventListener('dragend', () => { draggingTab = null; clearTabDrop(); });
+tabStrip.addEventListener('contextmenu', event => {
+  const id = event.target.closest('.document-tab')?.firstElementChild.dataset.document;
+  if (!id) return;
+  event.preventDefault();
+  showDialog('标签操作', `<div class="menu-list">${tabCommands(documents.get(id)).filter(([cmd]) =>
+    ['pin','tab-left','tab-right','close-others','favorite'].includes(cmd)).map(([cmd,label]) =>
+    `<button data-tab-action="${cmd}">${label}</button>`).join('')}</div>`);
+  for (const button of document.querySelectorAll('#dialog [data-tab-action]')) button.onclick = () => {
+    $('#dialog').close();
+    runCommand(button.dataset.tabAction, { id });
+  };
+});
+$('#statistics').addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); runCommand('writing-stats'); }
+});
+
 function refreshSearch() {
   if (!searchState.query.trim()) return;
   scheduleSearch();
@@ -132,7 +279,11 @@ function updateChrome() {
   const isWelcome = cleanWelcome(doc);
   // Keep the page geometry stable while the example is being edited.
   $('#welcome-actions').hidden = doc.id !== welcomeId || !!doc.path;
-  $('.export-button').classList.toggle('secondary', isWelcome);
+  $('.export-button').classList.toggle('secondary', !$('#welcome-actions').hidden);
+  const saveButton = $('.save-button');
+  saveButton.classList.toggle('saved', !!doc.savedFeedback && !doc.dirty && !doc.error);
+  if (doc.saving) saveButton.setAttribute('aria-busy', 'true');
+  else saveButton.removeAttribute('aria-busy');
   document.title = `${doc.dirty ? '• ' : ''}${title} — 墨页`;
   // The filename remains visible even when the tab strip is folded away.
   $('#location').textContent = `${doc.dirty ? '• ' : ''}${title}`;
@@ -142,17 +293,64 @@ function updateChrome() {
   $('#save-status').dataset.state = doc.error ? 'error' : doc.dirty ? 'dirty' : doc.path ? 'saved' : 'draft';
   // Typing changes the body far more often than it changes a tab. Keep the
   // buttons (and keyboard focus on them) when only the manuscript changed.
-  const key = JSON.stringify([activeId, ...[...documents.values()].map(d => [d.id, displayName(d), d.path, d.dirty])]);
+  const favorite = $('.topbar [data-command="favorite"]');
+  if (favorite) {
+    favorite.hidden = !doc.path;
+    favorite.setAttribute('aria-pressed', String(!!doc.favorite));
+    favorite.title = doc.favorite ? '取消收藏' : '收藏文稿';
+  }
+  const key = JSON.stringify([activeId, ...[...documents.values()].map(d => [d.id, displayName(d), d.path, d.dirty, d.pinned])]);
   if (key === navigationKey) return;
   navigationKey = key;
   drawOpenDocuments();
   document.body.classList.toggle('many-documents', documents.size > 1);
-  $('#document-tabs').innerHTML = [...documents.values()].map(d => `<div class="document-tab ${d.id === activeId ? 'active' : ''}"><button role="tab" tabindex="${d.id === activeId ? 0 : -1}" aria-selected="${d.id === activeId}" aria-controls="editor-host" data-document="${d.id}" title="${escapeHTML(d.path || displayName(d))}">${icon('file')}<span>${escapeHTML(displayName(d))}</span>${d.dirty ? '<span class="dirty-mark" aria-label="未保存">●</span>' : ''}</button><button class="close-tab" data-close="${d.id}" aria-label="关闭 ${escapeHTML(displayName(d))}">${icon('close')}</button></div>`).join('');
+  const tabs = $('#document-tabs');
+  // A close/save may finish after the user has already focused another tab.
+  const focusedId = tabs.querySelector('[role="tab"]:focus')?.dataset.document;
+  const previous = tabs.querySelector('.document-tab.active');
+  const switching = previous && previous.firstElementChild.dataset.document !== activeId;
+  const origin = switching && indicatorOrigin(previous);
+  tabs.innerHTML = [...documents.values()].map(d => `<div draggable="true" class="document-tab ${d.pinned ? 'pinned' : ''} ${d.id === activeId ? 'active' : ''}"><button role="tab" tabindex="${d.id === activeId ? 0 : -1}" aria-selected="${d.id === activeId}" aria-controls="editor-host" data-document="${d.id}" title="${escapeHTML(d.path || displayName(d))}">${icon(d.pinned ? 'pin' : 'file')}<span>${escapeHTML(displayName(d))}</span>${d.dirty ? '<span class="dirty-mark" aria-label="未保存">●</span>' : ''}</button><button class="close-tab" data-close="${d.id}" aria-label="关闭 ${escapeHTML(displayName(d))}">${icon('close')}</button></div>`).join('');
+  if (focusedId && documents.has(focusedId)) tabs.querySelector(`[data-document="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll:true });
+  const next = tabs.querySelector('.document-tab.active');
+  if (next && switching) {
+    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    slideIndicator(next, origin);
+  }
 }
+
+// Move only the selected background. Capture the in-flight offset before
+// replacing tabs or changing the active option, so key repeats can retarget.
+function indicatorOrigin(node) {
+  if (!node || reduceMotion.matches || !node.offsetWidth) return null;
+  const matrix = new DOMMatrix(getComputedStyle(node, '::before').transform);
+  return { x: node.offsetLeft + matrix.m41, y: node.offsetTop + matrix.m42 };
+}
+function slideIndicator(node, origin) {
+  if (!origin || !node.offsetWidth) return;
+  const x = origin.x - node.offsetLeft, y = origin.y - node.offsetTop;
+  if (x || y) node.animate([{ transform: `translate(${x}px,${y}px)` }, { transform: 'none' }],
+    { pseudoElement: '::before', duration: 230, easing: 'cubic-bezier(.22,1,.36,1)' });
+}
+
+const counts = new Intl.NumberFormat('zh-CN');
+function updateCount(node, value) {
+  const previous = Number(node.dataset.value);
+  if (value === previous) return;
+  node.dataset.value = value;
+  node.textContent = counts.format(value);
+  if (!Number.isFinite(previous) || reduceMotion.matches) return;
+  node.getAnimations().forEach(animation => animation.cancel());
+  node.animate([{ transform: `translateY(${value > previous ? 8 : -8}px)`, opacity: .4 }, { transform: 'none', opacity: 1 }],
+    { duration: 220, easing: 'cubic-bezier(.22,1,.36,1)' });
+}
+
 function updateStats() {
   const doc = current(); if (!doc) return;
   const stats = statistics(doc.content);
-  $('#statistics').textContent = `${stats.words} 字词 · ${stats.characters} 字符`;
+  doc.statistics = stats;
+  updateCount($('#word-count'), stats.words);
+  updateCount($('#char-count'), stats.characters);
   $('#statistics').title = `${stats.lines} 行 · 不含空格 ${stats.nonWhitespace} 字符 · 约 ${stats.minutes} 分钟阅读`;
   $('#encoding').textContent = `UTF-8${doc.content.startsWith('\uFEFF') ? ' BOM' : ''} · ${doc.content.includes('\r\n') ? 'CRLF' : 'LF'}`;
 }
@@ -164,7 +362,7 @@ function drawOpenDocuments() {
   const container = $('#open-documents');
   if (!container) return;
   container.innerHTML = [...documents.values()].map(d => `<div class="open-document" role="listitem">
-      <button class="open-document-name" data-document="${d.id}" aria-current="${d.id === activeId}" aria-label="切换到 ${escapeHTML(displayName(d))}" title="${escapeHTML(d.path || displayName(d))}">${icon('file')}<span>${escapeHTML(displayName(d))}</span>${d.dirty ? '<span class="dirty-mark" aria-label="未保存">●</span>' : ''}</button>
+      <button class="open-document-name" data-document="${d.id}" aria-current="${d.id === activeId}" aria-label="切换到 ${escapeHTML(displayName(d))}" title="${escapeHTML(d.path || displayName(d))}">${icon(d.pinned ? 'pin' : 'file')}<span>${escapeHTML(displayName(d))}</span>${d.dirty ? '<span class="dirty-mark" aria-label="未保存">●</span>' : ''}</button>
       <button class="open-document-close" data-close="${d.id}" aria-label="关闭 ${escapeHTML(displayName(d))}">${icon('close')}</button>
     </div>`).join('');
 }
@@ -219,7 +417,7 @@ function drawSidebar() {
     container.innerHTML = (outline.length ? outline.map((h, index) => `<button class="outline-item level-${h.level}" data-line="${h.line}" data-section="${owners[index] ?? index}" draggable="true" title="拖动可重排整个章节" style="--indent:${Math.max(0, h.level - 1) * 12}px"><small aria-hidden="true">H${h.level}</small><span>${escapeHTML(h.title)}</span></button>`).join('') : '<div class="empty-state"><p>还没有标题</p><small>输入 # 加空格，为文档建立结构。</small></div>') + writingNotesHTML(current());
   } else {
     const query = $('#file-filter').value.toLowerCase();
-    const renderEntries = (entries, depth = 0) => entries.map(entry => {
+    const renderEntries = (entries, depth = 0) => (prefs.reverseFiles ? [...entries].reverse() : entries).map(entry => {
       const path = escapeHTML(entry.path);
       if (entry.children) {
         const children = renderEntries(entry.children || [], depth + 1);
@@ -234,6 +432,7 @@ function drawSidebar() {
     const toolbar = folder ? `<div class="file-tree-toolbar">
       <button data-file-op="new-file" title="新建文件" aria-label="新建文件">${icon('filePlus')}</button>
       <button data-file-op="new-folder" title="新建文件夹" aria-label="新建文件夹">${icon('folderPlus')}</button>
+      <button data-command="sort-files" title="反转名称排序" aria-label="反转名称排序" aria-pressed="${!!prefs.reverseFiles}">${icon('sort')}</button>
       <button data-file-op="refresh" title="刷新文件树" aria-label="刷新文件树">${icon('refresh')}</button>
     </div>` : '';
     container.innerHTML = toolbar + (folder ? renderEntries(folder.entries) || '<div class="empty-state">没有匹配的 Markdown 文件</div>' : '<div class="empty-state"><p>让文件留在自己的位置</p><small>打开一个文件夹，浏览其中的 Markdown 文档。</small><button class="primary" data-command="folder">打开文件夹</button></div>');
@@ -243,8 +442,15 @@ function drawSidebar() {
     const outline = headings(current().content);
     const key = JSON.stringify(outline);
     if (index.dataset.outline !== key) {
+      const firstRender = !index.dataset.outline;
       index.dataset.outline = key;
       index.innerHTML = outline.map(h => `<button data-line="${h.line}" style="--depth:${h.level - 1}">${escapeHTML(h.title)}</button>`).join('') || '<span>文稿中还没有标题</span>';
+      if (firstRender && !reduceMotion.matches) {
+        [...index.children].slice(0, 6).forEach((item, i) => item.animate(
+          [{ opacity: 0, transform: 'translateY(9px)' }, { opacity: 1, transform: 'none' }],
+          { delay: 40 * i, duration: 280, fill: 'backwards', easing: 'cubic-bezier(.22,1,.36,1)' }
+        ));
+      }
     }
   }
   updateCurrentSection();
@@ -477,6 +683,8 @@ async function runFileOperation(action, target, isDirectory) {
       drawSidebar();
       const warnings = result.warnings || result.document?.warnings;
       notify(warnings?.length ? warnings.join('\n') : '已重命名。', !!warnings?.length);
+      const after = result.document?.path || result.to || result.path;
+      if (after && target !== after) await offerLinkRepair({ before: target, after, isDirectory, documents, showDialog, notify, flush, api });
       return;
     }
     if (action === 'trash') {
@@ -708,7 +916,7 @@ function findWritingAnchor(source, anchor) {
   return from === -1 ? null : writingAnchor(source, from, from + anchor.quote.length);
 }
 
-function writingNotesRows(doc) {
+function writingNotesRows(doc, withTitle = true) {
   if (doc.notes === undefined) return '';
   const source = doc.editor.text();
   const rows = doc.notes.map(note => {
@@ -722,7 +930,7 @@ function writingNotesRows(doc) {
         <button type="button" data-writing-note-action="toggle">${note.done ? '重新打开提示' : '完成'}</button>
       </div></div>`;
   }).join('');
-  return rows ? `<h3>续写提示</h3>${rows}` : '';
+  return rows && withTitle ? `<h3>续写提示</h3>${rows}` : rows;
 }
 
 function writingNotesHTML(doc) {
@@ -730,6 +938,7 @@ function writingNotesHTML(doc) {
 }
 
 function drawWritingNotes(doc) {
+  refreshInspector();
   const panel = $('#writing-notes');
   if (current() === doc && panel) panel.innerHTML = writingNotesRows(doc);
 }
@@ -759,7 +968,9 @@ function mapWritingNotes(doc, update) {
     }
     const anchor = findWritingAnchor(previousText, note.anchor);
     if (!anchor) return note;
-    const from = update.changes.mapPos(anchor.from, 1), to = update.changes.mapPos(anchor.to, -1);
+    const { from, to } = movedParagraphRange(update, anchor) || {
+      from: update.changes.mapPos(anchor.from, 1), to: update.changes.mapPos(anchor.to, -1)
+    };
     const mapped = source.slice(from, to) === anchor.quote ? writingAnchor(source, from, to)
       : from < to ? findWritingAnchor(source, anchor) : null;
     const next = mapped || { ...anchor, orphaned: true };
@@ -845,6 +1056,7 @@ bridge.onWritingNotesChanged?.(id => {
 });
 
 function updateSelectionStatus(state) {
+  refreshInspector();
   const range = state.selection.main;
   const pos = range.head, line = state.doc.lineAt(pos);
   $('#position').textContent = `行 ${line.number}，列 ${pos - line.from + 1}`;
@@ -853,8 +1065,10 @@ function updateSelectionStatus(state) {
 }
 function selectionChanged(doc, update) {
   if (update.docChanged) mapWritingNotes(doc, update);
+  if (native && update.docChanged) trackWriting(doc, update);
   if (doc !== current()) return;
   updateSelectionStatus(update.state);
+  scheduleView(doc);
   if (update.selectionSet || update.docChanged) scheduleSelectionTools();
   const pos = update.state.selection.main.head;
   // Only a naked caret should recentre the viewport. Recentring on a growing
@@ -877,14 +1091,45 @@ function notifySourceFallback(doc, startupNotice = '') {
   return true;
 }
 
+// Resolve a document title only on explicit [[ input. Do not scan a folder
+// for a normal keystroke, or invent paths for a draft with no save location.
+async function linkSuggestions(doc, input) {
+  const [name, section] = input.split('#');
+  const stem = file => file.name.replace(/\.(?:md|markdown|mdown|txt)$/i, '');
+  const query = name.toLowerCase();
+  const matches = (folder && doc.path ? flattenFiles(folder.entries) : [])
+    .filter(f => f.path !== doc.path && f.name.toLowerCase().includes(query))
+    .map(f => ({ ...f, href: documentHref(doc.path,f.path) })).filter(f => f.href);
+  const suggestions = [];
+  if (section === undefined) {
+    for (const f of matches.slice(0,50)) suggestions.push({ label:stem(f), href:f.href, detail:decodeURIComponent(f.href) });
+  }
+  const addSections = (source, file, search) => {
+    for (const h of headings(source)) {
+      if (suggestions.length >= 60) break;
+      if (!h.title.toLowerCase().includes(search.toLowerCase())) continue;
+      suggestions.push({ label:h.title, href:(file?.href || '')+'#'+encodeURIComponent(h.id), detail:file?.name || '本文标题' });
+    }
+  };
+  if (!name || section === undefined) addSections(doc.content,null,section ?? input);
+  else for (const f of matches.slice(0,4)) {
+    const open = [...documents.values()].find(d => d.path === f.path);
+    const source = open?.content ?? (await api('previewLink',doc.id,f.href).catch(() => null))?.excerpt;
+    if (source) addSections(source,f,section);
+  }
+  return suggestions;
+}
+
 async function addDocument(record, focusEditor) {
   if (documents.has(record.id)) { activate(record.id, focusEditor); return; }
   const doc = { ...record, draftNumber: record.path ? 0 : ++draftNumber, savedContent: record.dirty ? '' : record.content };
+  doc.pinned = !!record.desk?.pinned;
+  doc.favorite = !!record.desk?.favorite;
   documents.set(doc.id, doc);
   const mount = document.createElement('div'); mount.className = 'editor-mount';
   doc.mount = mount;
   doc.editor = createEditor(mount, doc, content => {
-    doc.content = content; updateDirty(doc); doc.error = '';
+    doc.content = content; doc.statistics = null; updateDirty(doc); doc.error = '';
     notifySourceFallback(doc);
     clearTimeout(doc.timer);
     doc.timer = setTimeout(async () => {
@@ -896,11 +1141,29 @@ async function addDocument(record, focusEditor) {
     }, 500);
     updateChrome();
     refreshSearch();
-    clearTimeout(doc.statsTimer); doc.statsTimer = setTimeout(() => { if (doc.id === activeId) { updateStats(); drawSidebar(); } }, 180);
-  }, update => selectionChanged(doc, update), command => runCommand(command), file => insertImage(file, doc), href => navigateLink(href));
+    clearTimeout(doc.statsTimer);
+    doc.statsTimer = setTimeout(() => {
+      if (doc.id !== activeId) return;
+      updateStats();
+      // Ordinary text edits never change the file tree or its expanded folders.
+      if (sideMode === 'outline' || sideMode === 'articles' || doc.id === welcomeId) drawSidebar();
+    }, 180);
+  }, update => selectionChanged(doc, update), command => runCommand(command), file => insertImage(file, doc), href => navigateLink(href), input => linkSuggestions(doc, input));
   doc.editor.setSpellcheck(prefs.spellcheck);
   doc.editor.view.scrollDOM.addEventListener('scroll', () => {
-    if (doc.id === activeId) { updateScrollEdge(doc); scheduleSelectionTools(); }
+    if (doc.id !== activeId) return;
+    updateScrollEdge(doc);
+    scheduleView(doc);
+    scheduleSelectionTools();
+    // On the untouched guide the caret stays at line one during reading.
+    // Follow the visible section until the writer clicks into the manuscript.
+    const { view } = doc.editor;
+    if (cleanWelcome(doc) && !view.hasFocus && !sourceMode) {
+      const { scrollTop, clientHeight, scrollHeight } = view.scrollDOM;
+      const bottom = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 2;
+      const block = view.lineBlockAtHeight(scrollTop + clientHeight * .2 - view.documentPadding.top);
+      updateCurrentSection(bottom ? view.state.doc.lines : view.state.doc.lineAt(block.from).number);
+    }
   }, { passive: true });
   activate(doc.id, focusEditor);
 }
@@ -958,6 +1221,7 @@ function activate(id, focusEditor = current()?.mount?.contains(document.activeEl
   // mount is detached; the background flush / autosave path never does this.
   if (activeId && activeId !== id) documents.get(activeId)?.editor?.commitActiveCell();
   if (activeId !== id) {
+    if (current() && !bootstrapping) cacheView(current());
     hideSelectionTools();
     dismissedSelection = null;
     selectionComposing = false;
@@ -967,6 +1231,7 @@ function activate(id, focusEditor = current()?.mount?.contains(document.activeEl
   const host = $('#editor-host');
   const remounted = doc.mount.parentNode !== host;
   if (remounted) host.replaceChildren(doc.mount);
+  if (remounted) restoreView(doc);
   doc.editor.setSource(sourceMode);
   notifySourceFallback(doc);
   updateScrollEdge(doc, true);
@@ -1041,6 +1306,9 @@ async function applySavedDocument(doc, saved) {
   updateDirty(doc);
   if (doc.dirty) await flush(doc);
   else await persistWritingAnchors(doc);
+  if (native && doc.path && doc.pinned && !doc.desk?.pinned) {
+    doc.desk = await api('deskFlag', doc.id, 'pinned', true).catch(() => doc.desk);
+  }
   if (saved.warnings?.length) notify(saved.warnings.join('\n'), true);
   doc.editor.view.dispatch({ effects: [] });
   updateChrome();
@@ -1053,12 +1321,16 @@ function save(doc = current(), saveAs = false, { commitCell = false } = {}) {
 
 async function saveNow(doc, saveAs, { commitCell = false } = {}) {
   doc.saving = true;
+  clearTimeout(doc.savedFeedback);
+  doc.savedFeedback = null;
+  if (doc === current()) updateChrome();
   try {
     // An explicit save reads the document immediately. A cell draft lives only
     // in the in-cell editor until it is committed, so commit it first. Autosave
     // and background flushes call here without the flag and must leave the
     // active cell (and its focus) alone.
     if (commitCell) doc.editor.commitActiveCell({ focus: true });
+    doc.savingContent = doc.content;
     await flush(doc);
     const saved = await api('saveDocument', doc.id, saveAs);
     if (!saved) return;
@@ -1066,30 +1338,51 @@ async function saveNow(doc, saveAs, { commitCell = false } = {}) {
     // the live text before touching savedContent, otherwise the stale reference
     // would be flushed back into the store on the next save.
     await applySavedDocument(doc, saved);
+    if (native && !doc.dirty && doc.path) {
+      doc.savedFeedback = setTimeout(() => {
+        doc.savedFeedback = null;
+        if (doc === current()) updateChrome();
+      }, 1600);
+    }
     await adoptFolderFromMain();
     refreshSearch();
     if (folder) { folder = await api('refreshFolder'); drawSidebar(); }
-  } finally { doc.saving = false; updateChrome(); }
+  } finally { doc.saving = false; delete doc.savingContent; updateChrome(); }
 }
-async function closeDocument(id, createReplacement = true, includePath = false) {
+async function closeDocument(id, createReplacement = true, includePath = false, park = false) {
   const doc = documents.get(id);
   if (!doc) return true;
-  return (await documentOperation(doc, () => closeDocumentNow(doc, createReplacement, includePath))) ?? true;
+  return (await documentOperation(doc, () => closeDocumentNow(doc, createReplacement, includePath, park))) ?? true;
 }
-async function closeDocumentNow(doc, createReplacement, includePath) {
+async function closeDocumentNow(doc, createReplacement, includePath, park) {
   const { id } = doc;
   // Closing (or quitting) reads the document for the save prompt; a dirty cell
   // draft must be part of it. `closeDocument` is only reached from an explicit
   // close / quit loop, never from the background flush.
   doc.editor.commitActiveCell();
+  const closingText = doc.content;
   await flush(doc);
   const pending = [...(doc.pendingNoteAnchors?.values() || [])];
-  const closed = await api('closeDocument', id, true, pending);
+  // Do not leave the editor writable between the final flush and a native
+  // save prompt. Restore interaction immediately on cancellation or failure.
+  if (native && (doc.dirty || doc.path || doc.added)) await cacheView(doc);
+  if (doc.content !== closingText) {
+    notify('关闭期间文稿有更新，请检查后重新关闭。');
+    return false;
+  }
+  const wasEditing = doc.mount.contains(document.activeElement);
+  doc.mount.inert = true;
+  let closed;
+  try { closed = await api('closeDocument', id, true, pending, park); }
+  finally {
+    doc.mount.inert = false;
+    if (!closed && wasEditing) focusActiveEditor(id);
+  }
+  if (closed?.parked && !quitting) notify('已放入草稿箱，可从写作台继续。');
   if (!closed) return false;
   if (closed.warnings?.length) notify(closed.warnings.join('\n'), true);
   const wasActive = activeId === id;
-  const wasEditing = doc.mount.contains(document.activeElement);
-  clearTimeout(doc.timer); clearTimeout(doc.statsTimer); doc.editor.destroy(); documents.delete(id); refreshSearch();
+  clearTimeout(doc.viewTimer); clearTimeout(doc.timer); clearTimeout(doc.statsTimer); doc.editor.destroy(); documents.delete(id); refreshSearch();
   if (!wasActive) {
     updateChrome(); drawSidebar(); saveSession();
   } else if (documents.size) {
@@ -1212,6 +1505,9 @@ function applyPreferences() {
   const custom = String(prefs.theme).startsWith('custom:');
   const theme = prefs.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : custom ? 'light' : prefs.theme;
   document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.editorFont = prefs.editorFont || 'system';
+  document.documentElement.dataset.paragraphMoves = prefs.paragraphMoves ? 'on' : 'off';
+  document.documentElement.dataset.toolbar = prefs.toolbarStyle || 'standard';
   document.documentElement.style.setProperty('--editor-size', `${prefs.fontSize}px`);
   document.documentElement.style.setProperty('--editor-width', `${prefs.lineWidth}px`);
   document.documentElement.style.setProperty('--sidebar-width', `${Number(prefs.sidebarWidth) || 240}px`);
@@ -1254,7 +1550,7 @@ async function setPreferences(patch) { prefs = { ...prefs, ...patch }; applyPref
 const sidebarPreference = () => prefs?.uiMode === 'workbench' ? 'workbenchSidebarVisible' : 'sidebarVisible';
 function syncSidebar() {
   const drawer = compactLayout.matches && compactSidebarOpen;
-  const visible = compactLayout.matches ? drawer : !!prefs?.[sidebarPreference()];
+  const visible = compactLayout.matches ? drawer : !prefs?.focus && !!prefs?.[sidebarPreference()];
   const sidebar = $('#writing-sidebar');
   const toggle = $('.topbar [data-command="sidebar"]');
   toggle.setAttribute('aria-controls', sidebar.id);
@@ -1270,8 +1566,14 @@ function syncSidebar() {
   }
   $('.topbar').inert = drawer;
   $('.main-pane').inert = drawer;
+  $('#welcome-actions').inert = drawer;
+  $('#inspector').inert = drawer;
 }
 function setSidebarVisible(visible) {
+  if (visible && prefs?.focus && !compactLayout.matches) {
+    setPreferences({focus:false, [sidebarPreference()]:true}).catch(error => notify(error.message,true));
+    return;
+  }
   if (compactLayout.matches) {
     document.body.classList.add('drawer-animated');
     compactSidebarOpen = visible;
@@ -1365,15 +1667,45 @@ const paletteCommands = () => [
   ['打字机模式', 'typewriter', '视图', 'F9'],
   ['切换主题', 'theme', '视图', ''],
   ['偏好设置…', 'settings', '视图', `${modKey},`],
+  ['文稿信息与章节折叠', 'inspect', '视图', ''],
+  ...(native ? [['跨文稿搜索标题','heading-search','文件','']] : []),
+  ['上移段落', 'paragraph-up', '段落', ''], ['下移段落', 'paragraph-down', '段落', ''],
+  ['排版与发布', 'publish', '创作', ''],
+  ['固定 / 取消固定标签', 'pin', '视图', ''],
+  ['关闭其他标签', 'close-others', '视图', ''],
+  ...(native ? [
+    ['写作台 · 继续写作', 'desk', '文件', modKey + '⇧D'],
+    ['草稿箱', 'drafts', '文件', ''], ['放入草稿箱', 'park-draft', '文件', ''],
+    ['收藏 / 取消收藏文稿', 'favorite', '文件', ''], ['全部续写提示', 'pending-notes', '文件', ''],
+    ['图片与引用 · 反向链接与标签', 'resources', '文件', ''], ['写作统计 · 每日目标', 'writing-stats', '创作', ''],
+    ['AI 写作助手', 'assistant', '创作', ''], ['设置 AI 写作助手', 'assistant-settings', '创作', '']
+  ] : []),
   ['使用说明', 'help', '帮助', '']
 ].map(([label, command, group, keys]) => ({ label, command, group, keys }));
+const commandIcons = {
+  desk: 'desk', publish: 'publish', resources: 'resources', 'writing-stats': 'stats', assistant: 'assistant', favorite: 'star', pin: 'pin',
+  new: 'compose', 'new-window': 'plus', open: 'open', folder: 'folder', 'folder-search': 'search',
+  'recent-files': 'file', save: 'save', 'save-as': 'filePlus', export: 'arrow', find: 'find', source: 'code',
+  sidebar: 'panel', 'panel-outline': 'outline', help: 'help', settings: 'settings', focus: 'focus', theme: 'theme'
+};
 let quickIndex = 0;
-const quickItems = () => [...document.querySelectorAll('#quick-results .quick-item')];
+const quickItems = () => [...document.querySelectorAll('#app > dialog#dialog #quick-results .quick-item')];
 function highlightQuick() {
   const items = quickItems();
   quickIndex = Math.max(0, Math.min(items.length - 1, quickIndex));
-  items.forEach((el, index) => el.classList.toggle('selected', index === quickIndex));
-  items[quickIndex]?.scrollIntoView({ block: 'nearest' });
+  const input = $('#quick-filter');
+  const previous = $('#quick-results .selected');
+  const next = items[quickIndex];
+  if (!next) { input.removeAttribute('aria-activedescendant'); return; }
+  if (next === previous) return;
+  const origin = indicatorOrigin(previous);
+  previous?.classList.remove('selected');
+  previous?.setAttribute('aria-selected', 'false');
+  next.classList.add('selected');
+  next.setAttribute('aria-selected', 'true');
+  input.setAttribute('aria-activedescendant', next.id);
+  next.scrollIntoView({ block: 'nearest' });
+  slideIndicator(next, origin);
 }
 function quickOpenResults(query = '') {
   const node = $('#quick-results'); if (!node) return;
@@ -1381,13 +1713,19 @@ function quickOpenResults(query = '') {
   const commands = paletteCommands().filter(c => !needle || c.label.toLowerCase().includes(needle) || c.group.includes(needle)).slice(0, 14);
   const files = quickFiles.filter(file => !needle || file.name.toLowerCase().includes(needle) || file.path.toLowerCase().includes(needle)).slice(0, 20);
   const rows = [
-    ...commands.map(c => `<button class="quick-item" data-quick-command="${c.command}"><strong>${escapeHTML(c.label)}</strong><span>${escapeHTML(c.group)}${c.keys ? ` · ${escapeHTML(c.keys)}` : ''}</span></button>`),
+    ...commands.map(c => `<button class="quick-item" data-quick-command="${c.command}">${icon(commandIcons[c.command] || 'command')}<strong>${escapeHTML(c.label)}</strong><span>${escapeHTML(c.group)}${c.keys ? ` · ${escapeHTML(c.keys)}` : ''}</span></button>`),
     // An already-open document switches tabs; it must work with no folder open.
     ...files.map(file => file.id
-      ? `<button class="quick-item" data-quick-document="${escapeHTML(file.id)}"><strong>${escapeHTML(file.name)}</strong><span>已打开${file.path ? ` · ${escapeHTML(file.path)}` : ' · 未保存'}</span></button>`
-      : `<button class="quick-item" data-quick-path="${escapeHTML(file.path)}"><strong>${escapeHTML(file.name)}</strong><span>${file.recent ? '最近打开 · ' : ''}${escapeHTML(file.path)}</span></button>`)
+      ? `<button class="quick-item" data-quick-document="${escapeHTML(file.id)}">${icon('file')}<strong>${escapeHTML(file.name)}</strong><span>已打开${file.path ? ` · ${escapeHTML(file.path)}` : ' · 未保存'}</span></button>`
+      : `<button class="quick-item" data-quick-path="${escapeHTML(file.path)}">${icon('file')}<strong>${escapeHTML(file.name)}</strong><span>${file.recent ? '最近打开 · ' : ''}${escapeHTML(file.path)}</span></button>`)
   ];
   node.innerHTML = rows.length ? rows.join('') : '<div class="empty-state"><p>没有匹配项</p><small>输入命令名或文件名；打开文件夹后可以搜索全部 Markdown 文档。</small></div>';
+  quickItems().forEach((item, i) => {
+    item.id = `quick-option-${i}`;
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', 'false');
+    item.tabIndex = -1;
+  });
   quickIndex = 0;
   highlightQuick();
 }
@@ -1446,6 +1784,7 @@ async function insertImageNow(file, doc) {
     let payload;
     if (file) {
       if (file.size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。');
+      if (prefs.pasteWebP) file = await preparePastedImage(file);
       const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
       payload = { data, extension: file.type.split('/')[1].replace('jpeg', 'jpg') };
     }
@@ -1683,6 +2022,39 @@ async function runCommand(command, detail) {
     };
     if (simple[command]) { await simple[command](); return; }
     switch (command) {
+      case 'sort-files': await setPreferences({ reverseFiles: !prefs.reverseFiles }); drawSidebar(); break;
+      case 'inspect':
+        if (prefs.focus) await setPreferences({focus:false});
+        inspector.show(); break;
+      case 'heading-search': if (prefs.focus) await setPreferences({focus:false}); await inspector.search(); break;
+      case 'paragraph-up': case 'paragraph-down':
+        if (!moveParagraph(current()?.editor.view, command === 'paragraph-up' ? -1 : 1))
+          notify(prefs.paragraphMoves ? '请选择与其他普通段落相邻的正文。' : '请先在偏好设置中开启段落拖动。');
+        break;
+      case 'resources':
+        await Promise.all([...documents.values()].map(doc => flush(doc)));
+        await openResources({ current, api, showDialog, notify, flush, runCommand, folder, prefs, setPreferences });
+        break;
+      case 'publish': {
+        const { openPublish } = await import('./publish.js');
+        await openPublish({ current, api, showDialog, notify, flush, runCommand, displayName, ensureRenderers, exportCSS, prefs, native });
+        break;
+      }
+      case 'assistant':
+      case 'assistant-settings': {
+        if (!native) break;
+        const { openAssistant } = await import('./assistant.js');
+        await openAssistant({ api, current, showDialog, notify, captureSelection, flush }, command === 'assistant-settings');
+        break;
+      }
+      case 'desk': case 'drafts': case 'pending-notes': case 'writing-stats':
+        await openDesk(command); break;
+      case 'park-draft':
+        if (current()?.path || !current()?.dirty) { notify('先在未命名文稿里写一点内容。'); break; }
+        await closeDocument(activeId, true, false, true);
+        break;
+      case 'pin': case 'favorite': case 'close-others': case 'tab-left': case 'tab-right':
+        await manageTabs(command, detail?.id || activeId); break;
       case 'selection-link': await linkSelection(); break;
       case 'copy-selection-image': await copySelectionImage(); break;
       case 'writing-note-add': await addWritingNote(); break;
@@ -1744,7 +2116,7 @@ async function runCommand(command, detail) {
         if (editor) notifySourceFallback(current());
         break;
       }
-      case 'toolbar-menu': showDialog('更多操作', toolbarMenuHTML(sourceMode)); break;
+      case 'toolbar-menu': showDialog('更多操作', toolbarMenuHTML(sourceMode, native)); break;
       case 'expand-tools':
         $('.main-pane').classList.remove('tools-folded');
         $('.status-actions [data-command="focus"]').focus({ preventScroll: true });
@@ -1811,16 +2183,17 @@ async function runCommand(command, detail) {
           <details class="export-details" id="more-export-formats"><summary>更多格式</summary>
           <div class="export-options">${['html-unstyled', 'zip', ...external].map(formatButton).join('')}</div><p class="dialog-description">${note}</p></details>`
           : `<p class="dialog-description">${note}</p>`;
-        showDialog('导出文档', `<div class="export-options">${options}</div>${advanced}`);
+        showDialog('导出文档', `<div class="export-options">${options}</div><button class="publish-entry" data-menu-command="publish">${icon('publish')}排版与发布${icon('chevron')}</button>${advanced}`);
         break;
       }
       case 'settings': {
         customThemes = await api('listThemes');
         const options = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色'], ['sepia', '纸张'], ...customThemes.map(name => [`custom:${name}`, `自定义 · ${name.replace(/\.css$/i, '')}`])];
-        showDialog('偏好设置', preferencesHTML(prefs, options));
+        showDialog('偏好设置', preferencesHTML(prefs, options, native));
+        previewPreferences($('#preferences'));
         break;
       }
-      case 'document-menu': showDialog('文档操作', `<div class="menu-list">${[['save-as', '另存为…'], ['rename', '重命名 / 移动…'], ['image-root', '设置图片根目录…'], ['reveal', '在文件夹中显示'], ['history', '查看保存历史…'], ['toc', '插入文内目录'], ['task', '插入任务项'], ['quote', '插入引用'], ['trash', `移到${trashName()}`]].map(([key, label]) => `<button data-menu-command="${key}">${label}</button>`).join('')}</div>`); break;
+      case 'document-menu': showDialog('文档操作', `<div class="menu-list">${[...tabCommands(current()), ['save-as', '另存为…'], ['rename', '重命名 / 移动…'], ['image-root', '设置图片根目录…'], ['reveal', '在文件夹中显示'], ['history', '查看保存历史…'], ['toc', '插入文内目录'], ['task', '插入任务项'], ['quote', '插入引用'], ['trash', `移到${trashName()}`]].map(([key, label]) => `<button data-menu-command="${key}">${label}</button>`).join('')}</div>`); break;
       case 'edit-table': {
         if (!detail?.source) {
           // Invoked from the palette / menu: operate on the table at the caret.
@@ -1863,7 +2236,7 @@ async function runCommand(command, detail) {
         // Recent files are searchable too, including ones outside the folder.
         const recent = recentFiles.filter(file => !openedPaths.has(file.path) && !files.some(entry => entry.path === file.path));
         quickFiles = [...opened, ...recent.map(file => ({ ...file, recent: true })), ...files.filter(file => !openedPaths.has(file.path))];
-        showDialog('命令面板', '<label class="quick-filter"><span class="sr-only">搜索命令或文件</span><input id="quick-filter" type="search" placeholder="搜索命令或文件…" autocomplete="off"></label><div class="menu-list quick-list" id="quick-results"></div><p class="palette-hint">↑ ↓ 选择 · Enter 执行 · Esc 关闭</p>');
+        showDialog('命令面板', `<label class="quick-filter">${icon('search')}<span class="sr-only">搜索命令或文件</span><input id="quick-filter" type="search" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="quick-results" placeholder="搜索命令或文件…" autocomplete="off"></label><div class="menu-list quick-list" id="quick-results" role="listbox" aria-label="命令和文件"></div><p class="palette-hint">↑ ↓ 选择 · Enter 执行 · Esc 关闭</p>`);
         quickOpenResults();
         $('#quick-filter').focus();
         break;
@@ -1873,9 +2246,11 @@ async function runCommand(command, detail) {
         if (!doc) break;
         await documentOperation(doc, async () => {
           await flush(doc);
+          const before = doc.path;
           const result = await api('renameDocument', doc.id);
           if (!result) return;
           await applySavedDocument(doc, result);
+          if (before && result.path !== before) await offerLinkRepair({ before, after: result.path, documents, showDialog, notify, flush, api });
           if (result.warnings?.length) notify(result.warnings.join('\n'), true);
         });
         break;
@@ -1928,7 +2303,7 @@ async function runCommand(command, detail) {
         if (result) { Object.assign(doc, result, { savedContent: '' }); updateChrome(); }
         break;
       }
-      case 'help': showDialog('写作从这里开始', '<div class="help-text"><p>输入 Markdown。离开当前段落后，文字会显示排版；点击排版内容可以继续编辑。正在编辑的段落也保持排版外观，只有把光标移到 <code>#</code>、<code>**</code> 等语法字符旁边时，它们才会显现以便修改。</p><p><kbd>⌘ / Ctrl + S</kbd> 保存 · <kbd>⌘ / Ctrl + F</kbd> 查找与替换 · <kbd>⌘ / Ctrl + /</kbd> 源码模式。</p><p>单击表格单元格即可直接输入，<kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> 在单元格间跳转，<kbd>Enter</kbd> 新增一行；拖动表头右边缘可调整列宽并随文档保存。右键或 <kbd>Alt</kbd> + 单击表格可打开图形化编辑器，命令面板中也能搜索「表格图形化编辑」。</p><p>图片会复制到文档旁的 assets 文件夹。文件保存时会检查磁盘版本，避免覆盖其他程序的修改。</p><p>HTML、HTML（无样式）、PNG 与 PDF 可直接导出；PDF 可配置页眉页脚、页码、纸张和页边距预设。其他格式需要系统中安装 Pandoc。</p><p>已支持整篇上下文渲染（脚注、引用式链接、文内目录、YAML 属性、警示块）、点击排版内容定位到源码字符、跨块拖选、复制为 Markdown / HTML、命令面板、文章列表、自定义 CSS 主题、公式与标题编号、保存历史与外部修改提示。按 ⌘/Ctrl+P 打开命令面板，可搜索命令与文件；双击图片可放大查看；代码块右上角可一键复制。Windows 实机、真实中文输入法和发行签名仍需专项验收。</p></div>'); break;
+      case 'help': showDialog('写作从这里开始', '<div class="help-text"><p>行首输入 <kbd>/</kbd> 选择标题、清单、表格和代码块。在已保存的文稿中输入 <kbd>[[</kbd> 可引用其他文稿，输入 <kbd>[[文稿名#</kbd> 可选择其中的标题。</p><p>从写作台打开草稿、收藏和续写提示。点击底部字数查看写作统计。在「导出 → 排版与发布」预览文章和图文卡片。</p><p>输入 Markdown。离开当前段落后，文字会显示排版；点击排版内容可以继续编辑。正在编辑的段落也保持排版外观，只有把光标移到 <code>#</code>、<code>**</code> 等语法字符旁边时，它们才会显现以便修改。</p><p><kbd>⌘ / Ctrl + S</kbd> 保存 · <kbd>⌘ / Ctrl + F</kbd> 查找与替换 · <kbd>⌘ / Ctrl + /</kbd> 源码模式。</p><p>单击表格单元格即可直接输入，<kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> 在单元格间跳转，<kbd>Enter</kbd> 新增一行；拖动表头右边缘可调整列宽并随文档保存。右键或 <kbd>Alt</kbd> + 单击表格可打开图形化编辑器，命令面板中也能搜索「表格图形化编辑」。</p><p>图片会复制到文档旁的 assets 文件夹。文件保存时会检查磁盘版本，避免覆盖其他程序的修改。</p><p>HTML、HTML（无样式）、PNG 与 PDF 可直接导出；PDF 可配置页眉页脚、页码、纸张和页边距预设。其他格式需要系统中安装 Pandoc。</p><p>已支持整篇上下文渲染（脚注、引用式链接、文内目录、YAML 属性、警示块）、点击排版内容定位到源码字符、跨块拖选、复制为 Markdown / HTML、命令面板、文章列表、自定义 CSS 主题、公式与标题编号、保存历史与外部修改提示。按 ⌘/Ctrl+P 打开命令面板，可搜索命令与文件；双击图片可放大查看；代码块右上角可一键复制。</p></div>'); break;
       case 'system-open': await openDocuments(await api('drainPending')); break;
       case 'quit': {
         // Acknowledge first: the main process then stops its five second
@@ -1977,13 +2352,23 @@ document.addEventListener('click', async event => {
   const copy = target?.closest?.('[data-copy-code]');
   if (copy) {
     if (!(copy instanceof HTMLButtonElement) || !copy.classList.contains('code-copy')) return;
+    if (copy.hasAttribute('aria-busy')) return;
+    copy.setAttribute('aria-busy', 'true');
+    clearTimeout(copy.resetTimer);
+    copy.removeAttribute('data-done');
+    copy.textContent = '复制';
     const code = copy.closest('pre')?.querySelector('code')?.textContent || '';
     try {
       await api('writeClipboard', { text: code });
       copy.textContent = '已复制';
+      copy.dataset.done = '';
       notify('代码已复制到剪贴板');
-      setTimeout(() => { if (copy.isConnected) copy.textContent = '复制'; }, 1600);
-    } catch (error) { notify(error.message, true); }
+      copy.resetTimer = setTimeout(() => {
+        copy.removeAttribute('data-done');
+        copy.textContent = '复制';
+      }, 1600);
+    } catch (error) { notify(`复制失败，点击复制可重试。${error.message}`, true); }
+    finally { copy.removeAttribute('aria-busy'); }
     return;
   }
   // A rendered document may only navigate its own source: [TOC] / footnote
@@ -2006,7 +2391,12 @@ document.addEventListener('click', async event => {
     return;
   }
   if (target.closest('[data-sidebar-dismiss]')) { dismissCompactSidebar(); return; }
-  const command = target?.closest?.('[data-command]'); if (command) { await runCommand(command.dataset.command); return; }
+  const command = target?.closest?.('[data-command]');
+  if (command) {
+    if (command.matches('.save-button[aria-busy="true"]') && current()?.savingContent === current()?.content) return;
+    await runCommand(command.dataset.command);
+    return;
+  }
   const tableOp = target?.closest?.('[data-table-op]');
   if (tableOp) { tableOperation(tableOp.dataset.tableOp, Number(tableOp.dataset.index)); return; }
   const quick = target?.closest?.('[data-quick-path], [data-quick-command], [data-quick-document]');
@@ -2138,7 +2528,10 @@ document.addEventListener('submit', async event => {
   if (event.target.id !== 'preferences' || event.target.closest('.prose')) return;
   event.preventDefault(); const data = new FormData(event.target);
   const patch = { theme: data.get('theme'), uiMode: data.get('uiMode'), fontSize: Number(data.get('fontSize')), lineWidth: Number(data.get('lineWidth')), imageRoot: String(data.get('imageRoot') ?? '').trim() };
-  for (const key of ['autoSave', 'restoreSession', 'spellcheck', 'focus', 'typewriter', 'mathNumbering', 'headingNumbering', 'showFormatbar']) patch[key] = data.has(key);
+  patch.toolbarStyle = data.get('toolbarStyle');
+  patch.editorFont = data.get('editorFont');
+  if (native) for (const key of ['keepDrafts','pasteWebP','imageByDocument']) patch[key] = data.has(key);
+  for (const key of ['autoSave', 'restoreSession', 'paragraphMoves', 'spellcheck', 'focus', 'typewriter', 'mathNumbering', 'headingNumbering', 'showFormatbar']) patch[key] = data.has(key);
   try { await setPreferences(patch); $('#dialog').close(); } catch (error) { notify(error.message, true); }
 });
 $('#file-filter').addEventListener('input', drawSidebar);
@@ -2274,22 +2667,53 @@ $('#sidebar-resizer').addEventListener('keydown', event => {
   event.preventDefault();
   setPreferences({ sidebarWidth: Math.max(180, Math.min(480, prefs.sidebarWidth + delta)) }).catch(error => notify(error.message, true));
 });
-$('#sidebar-resizer').addEventListener('mousedown', event => {
-  if (!prefs) return;
+$('#sidebar-resizer').addEventListener('pointerdown', event => {
+  if (!prefs || !event.isPrimary || event.button !== 0) return;
   event.preventDefault();
   const startX = event.clientX, startWidth = Number(prefs.sidebarWidth) || 240;
+  const handle = event.currentTarget;
+  handle.setPointerCapture(event.pointerId);
   let width = startWidth;
-  const onMove = move => {
-    width = Math.max(180, Math.min(480, startWidth + move.clientX - startX));
+  const drag = new AbortController();
+  const options = { signal: drag.signal };
+  handle.addEventListener('pointermove', move => {
+    if (move.pointerId !== event.pointerId) return;
+    width = Math.round(Math.max(180, Math.min(480, startWidth + move.clientX - startX)));
     document.documentElement.style.setProperty('--sidebar-width', `${width}px`);
+    handle.setAttribute('aria-valuenow', width);
+  }, options);
+  const finish = end => {
+    if (end.type === 'keydown' ? end.key !== 'Escape' : end.pointerId !== event.pointerId) return;
+    drag.abort();
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    if (end.type === 'pointerup') {
+      setPreferences({ sidebarWidth: width }).catch(error => notify(error.message, true));
+    } else {
+      document.documentElement.style.setProperty('--sidebar-width', `${startWidth}px`);
+      handle.setAttribute('aria-valuenow', startWidth);
+    }
   };
-  const onUp = () => {
-    document.removeEventListener('mousemove', onMove);
-    setPreferences({ sidebarWidth: Math.round(width) }).catch(error => notify(error.message, true));
-  };
-  document.addEventListener('mousemove', onMove);
-  document.addEventListener('mouseup', onUp, { once: true });
+  handle.addEventListener('pointerup', finish, options);
+  handle.addEventListener('lostpointercapture', finish, options);
+  document.addEventListener('keydown', finish, options);
 });
+
+// Only highlight drops supported by the editor's image insertion handler.
+const editorHost = $('#editor-host');
+const clearImageDrop = () => editorHost.classList.remove('image-drop');
+editorHost.addEventListener('dragover', event => {
+  if ([...event.dataTransfer.items].some(item => item.kind === 'file' && item.type.startsWith('image/'))) {
+    event.preventDefault();
+    editorHost.classList.add('image-drop');
+  }
+});
+editorHost.addEventListener('dragleave', event => {
+  if (!editorHost.contains(event.relatedTarget)) clearImageDrop();
+});
+document.addEventListener('drop', clearImageDrop, true);
+document.addEventListener('dragend', clearImageDrop);
+window.addEventListener('blur', clearImageDrop);
+
 $('#dialog').addEventListener('click', event => {
   if (event.target !== event.currentTarget) return;
   const rect = event.currentTarget.getBoundingClientRect();
@@ -2417,6 +2841,7 @@ try {
     folder = { path: initial.session.path, name: initial.session.name, entries: initial.session.entries || [] };
   }
   for (const doc of initial.documents) await addDocument(doc);
+  if ([...documents.values()].some(d => d.pinned)) orderTabs([...documents.values()]);
   const sessionActive = initial.session?.activePath
     ? [...documents.values()].find(doc => doc.path === initial.session.activePath)
     : null;
@@ -2432,6 +2857,10 @@ try {
     if (sideMode === 'files') drawSidebar();
   });
   bootstrapping = false;
+  if (native && cleanWelcome(current()) && !folder && !$('#dialog').open && !initial.secondary) {
+    const data = await api('deskOverview').catch(() => null);
+    if (data && (data.drafts.length || data.files.length) && cleanWelcome(current()) && !$('#dialog').open) await openDesk('desk', data);
+  }
   const startupNotice = initial.recoveryCount ? `已恢复 ${initial.recoveryCount} 篇未保存文档，请检查并另存为。`
     : folder ? `已恢复上次的文件夹“${folder.name}”。` : '';
   if (!notifySourceFallback(current(), startupNotice) && startupNotice) notify(startupNotice);

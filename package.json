@@ -28,6 +28,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "src/links.js",
       "LICENSE",
       "package.json"
     ],

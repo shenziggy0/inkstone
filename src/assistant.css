@@ -1,0 +1,59 @@
+@media (min-width: 761px) {
+  #dialog:has(#assistant) { width: min(540px, calc(100vw - 32px)); }
+  #dialog:has(.assistant-changes) { width: min(820px, calc(100vw - 32px)); }
+}
+#assistant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  color: var(--color-ink);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#assistant p { margin: 0; color: var(--color-muted); user-select: text; }
+#assistant p:empty { display: none; }
+#assistant p.assistant-error { color: var(--color-error); }
+#assistant label:not(.assistant-row, .assistant-clear) { display: grid; gap: 6px; font-weight: 550; }
+#assistant :is(input:not([type=checkbox]), select, textarea) {
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-strong-rule);
+  background: var(--color-surface);
+  font: 400 14px/1.5 var(--font-body);
+  color: var(--color-ink);
+}
+#assistant textarea { resize: vertical; }
+.assistant-row, .assistant-clear { display: flex; align-items: center; gap: 8px; }
+.assistant-row { justify-content: space-between; color: var(--color-title); font-size: 16px; }
+.assistant-row > :last-child { flex: none; }
+.assistant-row button { min-height: 36px; padding: 6px 12px; font-size: 13px; }
+#assistant-edit { color: var(--color-action-text); }
+#assistant .dialog-actions { margin-top: 4px; }
+.assistant-text {
+  white-space: pre-wrap;
+  user-select: text;
+  color: var(--color-ink);
+  background: var(--color-subtle);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-rule);
+  padding: 10px 12px;
+  font: 400 16px/1.7 var(--font-body);
+  overflow-wrap: anywhere;
+}
+#assistant > .assistant-text { max-height: 22dvh; overflow: auto; }
+.assistant-changes { max-height: min(52dvh, 490px); overflow: auto; overscroll-behavior: contain; }
+.assistant-change + .assistant-change { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--color-rule); }
+.assistant-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; color: var(--color-muted); }
+.assistant-pair .assistant-text { margin-top: 4px; }
+.assistant-pair > :last-child .assistant-text { background: var(--color-selected); }
+@media (max-width: 600px) {
+  .assistant-pair { grid-template-columns: minmax(0, 1fr); }
+  .assistant-row button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #assistant :is(button, input)::before, #assistant button { transition: none; }
+  #assistant button:active:enabled { transform: none; }
+}

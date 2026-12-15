@@ -8,6 +8,9 @@ import { tags } from '@lezer/highlight';
 import { search, searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { closeBrackets, closeBracketsKeymap, autocompletion } from '@codemirror/autocomplete';
 import { documentFindPanel } from './document-find.js';
+import { paragraphMoves } from './paragraph.js';
+import { sectionRange, sectionRanges, folds, foldSection, foldDecorations } from './sections.js';
+import { writingCompletion } from './completions.js';
 import { emojiCompletion } from './emoji.js';
 import { renderMarkdown, renderDocument, renderDiagrams, renderMath, escapeHTML, invalidateFenceLanguages, tableSourceRanges, mathNumberingEnabled } from './markdown.js';
 import { onLanguageLoaded } from './highlight.js';
@@ -1127,8 +1130,9 @@ function liveDecorations(state, id) {
   if (mode.source || state.doc.length > LIVE_PREVIEW_LIMIT) return Decoration.none;
   const source = state.doc.toString();
   const { tokens, blocks, document, imageRoot, footnoteHtml } = parsedFor(source, id);
+  const collapsed = state.field(folds);
   const htmlByStart = new Map(blocks.map(block => [block.start, block.html]));
-  const ranges = [], occupied = new Set(), coveredLines = new Set();
+  const ranges = [], occupied = new Uint8Array(state.doc.lines), coveredLines = new Uint8Array(state.doc.lines);
   let lastBlockRendered = false;
   // Before any interaction, the caret at offset 0 must not turn the first
   // heading into an editable source line; the whole document is a reading view.
@@ -1216,9 +1220,10 @@ function liveDecorations(state, id) {
     if (token.type !== 'fence' && token.type !== 'code_block' && token.type !== 'math_block') {
       while (end > start + 1 && end <= state.doc.lines && !state.doc.line(end).text.trim()) end--;
     }
-    if (start >= end || occupied.has(start) || end > state.doc.lines) continue;
-    occupied.add(start);
-    for (let lineIndex = start; lineIndex < end; lineIndex++) coveredLines.add(lineIndex);
+    if (start >= end || occupied[start] || end > state.doc.lines) continue;
+    if (collapsed.length && collapsed.some(range => start >= range.start && start < range.end)) continue;
+    occupied[start] = 1;
+    coveredLines.fill(1, start, end);
     const from = state.doc.line(start + 1).from;
     const to = state.doc.line(end).to;
     if (from === to) continue;
@@ -1249,9 +1254,10 @@ function liveDecorations(state, id) {
   // carry no top-level token.map in markdown-it; apply live-preview formatting
   // so they never fall back to raw monospace text.
   for (let lineIndex = 0; lineIndex < state.doc.lines; lineIndex++) {
-    if (coveredLines.has(lineIndex)) continue;
+    if (coveredLines[lineIndex] || collapsed.length && collapsed.some(range => lineIndex >= range.start && lineIndex < range.end)) continue;
     if (state.doc.line(lineIndex + 1).text.trim()) decorateActiveRange(lineIndex, lineIndex + 1);
   }
+  if (collapsed.length) ranges.push(...foldDecorations(collapsed));
   if (footnoteHtml && !lastBlockRendered) {
     ranges.push(Decoration.widget({ widget: new FootnoteBlockWidget(footnoteHtml), block: true, side: 1 }).range(state.doc.length));
   }
@@ -1421,7 +1427,7 @@ const CHINESE_PHRASES = {
   'Completions': '补全', 'Control character': '控制字符', 'Selection deleted': '已删除选区'
 };
 
-export function createEditor(parent, doc, onChange, onSelection, onCommand, onImage, onNavigate) {
+export function createEditor(parent, doc, onChange, onSelection, onCommand, onImage, onNavigate, references) {
   const gutter = new Compartment();
   const spelling = new Compartment();
   const preview = StateField.define({
@@ -1435,7 +1441,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       // recompute once compositionend arrives and the text is committed.
       const mode = tr.state.field(modeField, false);
       if (mode?.composing && !mode.source) return tr.docChanged ? value.map(tr.changes) : value;
-      return tr.docChanged || tr.selection || tr.effects.some(e => e.is(modeEffect) || e.is(compositionEffect) || holdsTypeset(e) || e.is(refreshEffect))
+      return tr.docChanged || tr.selection || tr.effects.some(e => e.is(modeEffect) || e.is(foldSection) || e.is(compositionEffect) || holdsTypeset(e) || e.is(refreshEffect))
         ? liveDecorations(tr.state, doc.id) : value;
     },
     provide: field => EditorView.decorations.from(field)
@@ -1450,7 +1456,9 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     // are restored by applyEol() whenever text goes back out to disk.
     doc: toLf(doc.content),
     extensions: [
-      modeField, layoutMarker, preview, gutter.of([]), spelling.of(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'false', 'aria-label': 'Markdown 文档编辑器' })),
+      paragraphMoves(state => parsedFor(state.doc.toString(), doc.id).tokens),
+      sectionRanges.of((state, line) => sectionRange(state.doc, parsedFor(state.doc.toString(), doc.id).tokens, line)),
+      modeField, layoutMarker, folds, preview, gutter.of([]), spelling.of(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'false', 'aria-label': 'Markdown 文档编辑器' })),
       // Windows binds redo to Mod-y in historyKeymap, so this is the only
       // Mod-Shift-z binding. It has to run ahead of the keymap: some
       // environments report Shift+Z as a lowercase "z", which makes the plain
@@ -1472,7 +1480,8 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       // to look the same instead of exposing the caret's block as Markdown.
       invertedEffects.of(tr => tr.effects.filter(effect => effect.is(reorderEffect))),
       drawSelection(), highlightActiveLine(), highlightSelectionMatches(), bracketMatching(), closeBrackets(), indentOnInput(),
-      autocompletion({ override: [emojiCompletion], activateOnTyping: true, icons: false }),
+      autocompletion({ override: [emojiCompletion, writingCompletion(onCommand, references)], activateOnTyping: true,
+        activateOnTypingDelay: 85, interactionDelay: 0, icons: false, maxRenderedOptions: 30 }),
       // `codeLanguages` gives the fence the caret is in a real parser (loaded on
       // demand by @codemirror/language-data); the extra highlight style maps its
       // tokens onto the same palette the rendered page uses.
@@ -1485,7 +1494,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
         return containerEnter(view);
       } }])),
       previewField, previewDecorations, previewSchedulerFor(doc.id),
-      EditorView.lineWrapping, placeholder('开始写作，或输入 # 创建标题'),
+      EditorView.lineWrapping, placeholder('开始写作，输入 / 插入内容，输入 [[ 引用文稿'),
       // Panel labels and prompts follow the Chinese interface.
       EditorState.phrases.of(CHINESE_PHRASES),
       search({ top: true, createPanel: documentFindPanel }),
@@ -1609,7 +1618,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     },
     undo() { undo(view); view.focus(); },
     redo() { redo(view); view.focus(); },
-    setSource(value) { view.dispatch({ effects: [modeEffect.of(value), gutter.reconfigure(value ? lineNumbers() : [])] }); },
+    setSource(value) { view.dispatch({ effects: [modeEffect.of(value), ...(value ? [foldSection.of(null)] : []), gutter.reconfigure(value ? lineNumbers() : [])] }); },
     /** Re-render every block after a preference that is baked into HTML.
      *  Formula auto-numbering is the current caller: unlike the old CSS
      *  counters, the number now has to be part of the KaTeX tree so references

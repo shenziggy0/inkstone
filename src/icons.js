@@ -1,3 +1,16 @@
+import sort from 'lucide-static/icons/arrow-down-a-z.svg?raw';
+import pin from 'lucide-static/icons/pin.svg?raw';
+import star from 'lucide-static/icons/star.svg?raw';
+import desk from 'lucide-static/icons/book-marked.svg?raw';
+import stats from 'lucide-static/icons/chart-no-axes-column.svg?raw';
+import assistant from 'lucide-static/icons/sparkles.svg?raw';
+import resources from 'lucide-static/icons/images.svg?raw';
+import inspect from 'lucide-static/icons/panel-right.svg?raw';
+import publish from 'lucide-static/icons/send.svg?raw';
+import back from 'lucide-static/icons/arrow-left.svg?raw';
+import next from 'lucide-static/icons/arrow-right.svg?raw';
+import find from 'lucide-static/icons/text-search.svg?raw';
+import check from 'lucide-static/icons/check.svg?raw';
 import panel from 'lucide-static/icons/panel-left.svg?raw';
 import file from 'lucide-static/icons/file-text.svg?raw';
 import folder from 'lucide-static/icons/folder.svg?raw';
@@ -39,7 +52,8 @@ import type from 'lucide-static/icons/type.svg?raw';
 import chevron from 'lucide-static/icons/chevron-right.svg?raw';
 
 const icons = {
-  panel, file, folder, open, plus, search, code, arrow, settings, moon, save, focus, close,
+  sort, pin, star, desk, stats, assistant, resources, inspect, publish, back, next,
+  find, check, panel, file, folder, open, plus, search, code, arrow, settings, moon, save, focus, close,
   more, image, filePlus, folderPlus, refresh, outline, articles, help, out, compose,
   command, h1, h2, bold, italic, strike, link, table, braces, math, diagram, sun, theme,
   appearance, type, chevron

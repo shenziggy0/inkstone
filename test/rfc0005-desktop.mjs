@@ -33,7 +33,9 @@ try {
   assert.equal(await status('#selection-status'), '');
   await page.keyboard.insertText('# 想去的地方\n\n海边灯塔');
   await page.locator('#side-articles').click();
-  await page.locator('.article-item').filter({ hasText: '行李清单' }).click();
+  // Without an open folder the article list is empty. Drafts stay in Open Documents.
+  await page.locator('#side-content .empty-state').filter({ hasText: '还没有文章' }).waitFor();
+  await page.locator('.open-document-name').filter({ hasText: '行李清单' }).click();
   assert.match(await documentTitle(), /行李清单/);
   assert.equal(await status('#selection-status'), '已选 3 字');
   await page.locator('#side-search').click();
@@ -59,7 +61,7 @@ try {
   console.log('PASS 简洁模式选区加粗、链接和 Esc 收起');
 
   await page.locator('#side-articles').click();
-  await page.locator('.article-item').filter({ hasText: '想去的地方' }).click();
+  await page.locator('.open-document-name').filter({ hasText: '想去的地方' }).click();
   await selectLine();
   await page.locator('#selection-tools [data-command="writing-note-add"]').click();
   await page.locator('#entry-name').fill('下次查潮汐');

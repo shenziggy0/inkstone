@@ -147,6 +147,7 @@ class DocumentStore {
     }
     await atomicWrite(file, JSON.stringify({
       ...this.public(doc), schemaVersion: 2, sourcePath: doc.sourcePath,
+      draftView: doc.draftView, draftTitle: doc.suggestedName,
       writingNotes: doc.writingNotes?.length ? doc.writingNotes : undefined,
       writingNoteTransfers: doc.writingNoteTransfers?.length ? doc.writingNoteTransfers : undefined,
       recoveryNoteAnchors: doc.recoveryNoteAnchors?.length ? doc.recoveryNoteAnchors : undefined,

@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const methods = ['bootstrap', 'newDocument', 'openDocument', 'openPath', 'openFolder', 'openFolderPath', 'refreshFolder', 'activeFolder', 'updateDocument', 'saveDocument', 'closeDocument', 'importDocument', 'exportDocument', 'exportResultAction', 'copySelectionImage', 'insertImage', 'settings', 'openExternal', 'revealDocument', 'renameDocument', 'trashDocument', 'history', 'drainPending', 'finishQuit', 'cancelQuit', 'quitAck', 'listThemes', 'readTheme', 'openThemesFolder', 'listHistory', 'readHistory', 'reloadDocument', 'acceptExternalChange', 'detachDocument', 'zoom', 'fullscreen', 'reopenClosed', 'writeClipboard', 'readClipboardText', 'capabilities', 'copyImage', 'copyImagePath', 'chooseImageRoot', 'newWindow', 'appMenu', 'searchFolder', 'cancelSearch', 'recentFiles', 'clearRecent', 'saveSession', 'createEntry', 'renameEntry', 'trashEntry', 'revealPath', 'fileMenu', 'resolveLink', 'openLocalFile'];
 methods.push('listWritingNotes', 'updateWritingNote');
+methods.push('deskOverview', 'deskTrack', 'deskFlag', 'resumeDraft', 'previewLink', 'scanResources', 'resourceAction',
+  'publishCards', 'publishPost', 'publishDraft', 'assistantSettings', 'saveAssistantSettings', 'requestAssistant', 'cancelAssistant');
 const api = Object.fromEntries(methods.map(name => [name, (...args) => ipcRenderer.invoke(`inkstone:${name}`, ...args)]));
 api.onCommand = callback => {
   const listener = (_event, command, payload) => callback(command, payload);

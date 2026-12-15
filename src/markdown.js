@@ -336,7 +336,10 @@ function normalized(source) {
 let outlineCache = { key: null, items: [] };
 
 export function draftTitleFromSource(source) {
-  const tokens = parser.parse(normalized(source), {});
+  // The editor has already parsed this version for the reading surface.
+  // Reuse the tree when an untitled tab needs its first heading.
+  const text = normalized(source);
+  const tokens = outlineCache.key === text && outlineCache.tokens ? outlineCache.tokens : parser.parse(text, {});
   const heading = tokens.findIndex(token => token.type === 'heading_open' && token.tag === 'h1');
   const candidates = heading === -1 ? tokens : [tokens[heading + 1], ...tokens];
   for (const token of candidates) {
@@ -391,6 +394,11 @@ function finalizeHTML(html, documentId, toc, footnotes = [], options = {}) {
     // the source map; the rendered src is the decoded reference re-encoded for
     // the asset protocol, so `![](assets/图片.png)` reaches a real file again.
     img.dataset.mdSrc = src;
+    const width = /^inkstone-width:(\d{1,4})$/.exec(img.title);
+    if (width && Number(width[1]) > 0) {
+      img.width = Number(width[1]);
+      img.removeAttribute('title');
+    }
     // A reference to another machine would make the asset protocol contact it;
     // no URL is generated for these (the main process rejects them as well).
     if (documentId && !isNetworkReference(src)) img.src = assetURL(documentId, src, imageRoot);
@@ -678,7 +686,7 @@ export function renderGroups(groups, signature, render) {
 export function renderDocument(source, documentId, options = {}) {
   const plan = prepareDocument(source, documentId, options);
   // One parse feeds the block HTML, the outline and [TOC].
-  outlineCache = { key: plan.text, items: plan.items };
+  outlineCache = { key: plan.text, items: plan.items, tokens: plan.tokens };
   const { entries, stats } = renderGroups(plan.groups, plan.signature, group => {
     const html = finalizeHTML(parser.renderer.render(group.tokens, parser.options, plan.env), documentId, plan.toc, plan.footnotes, { imageRoot: plan.imageRoot, chrome: plan.chrome });
     return { html, tables: (html.match(/<table\b/g) || []).length };
@@ -910,15 +918,19 @@ export function refreshDiagrams(root, themeKey) {
  * words count as one regardless of length. Intl.Segmenter alone would merge
  * a run of Chinese characters into a single "word", undercounting badly.
  */
+const wordSegments = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 export function statistics(source) {
   const text = source.replace(/^\uFEFF/, '');
-  const characters = [...text].length;
-  const nonWhitespace = [...text].filter(character => !/\s/u.test(character)).length;
+  let characters = 0, nonWhitespace = 0;
+  for (const character of text) {
+    characters++;
+    if (!/\s/u.test(character)) nonWhitespace++;
+  }
   let words = 0;
-  for (const part of new Intl.Segmenter('zh-CN', { granularity: 'word' }).segment(text)) {
+  for (const part of wordSegments.segment(text)) {
     if (!part.isWordLike) continue;
     const han = (part.segment.match(/[\p{Script=Han}]/gu) || []).length;
     words += han || 1;
   }
-  return { characters, nonWhitespace, words, lines: text.split(/\r\n|\r|\n/).length, minutes: Math.max(1, Math.ceil(words / 250)) };
+  return { characters, nonWhitespace, words, lines: 1 + (text.match(/\r\n?|\n/g)?.length || 0), minutes: Math.max(1, Math.ceil(words / 250)) };
 }

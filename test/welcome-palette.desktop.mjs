@@ -38,6 +38,20 @@ try {
     const first = page.locator('[data-command="welcome-new"]');
     const primary = await background(first);
     assert.notEqual(await background(page.locator('.export-button')), primary, '首次使用时只有写第一篇采用主按钮底色');
+    const editor = page.locator('#editor-host');
+    const top = (await editor.boundingBox()).y;
+    const outline = page.locator('#desk-outline');
+    await outline.waitFor();
+    await page.locator('.cm-scroller').first().evaluate(el => el.scrollTo(0, el.scrollHeight));
+    await outline.locator('button:last-child[aria-current]').waitFor();
+    await outline.locator('button').nth(1).click();
+    assert.equal(await outline.locator('button').nth(1).getAttribute('aria-current'), 'location');
+    const library = page.locator('.topbar [data-command="sidebar"]');
+    await library.click();
+    await page.locator('#side-content .outline-item').first().waitFor();
+    assert.equal(await outline.isVisible(), false, '文稿库打开后只保留一份目录');
+    assert.equal((await editor.boundingBox()).y, top, '打开文稿库不应把写作区向下推');
+    await library.click();
     await first.click();
     await page.waitForFunction(() => document.querySelector('#location').textContent === '未命名.md');
     assert.deepEqual(await tabNames(page), ['未命名.md']);
@@ -54,6 +68,13 @@ try {
     assert.equal(new Set(labels).size, 2, '同名草稿应能辨认');
     const palette = page.locator('.topbar [data-command="quick-open"]');
     await palette.click();
+    const input = page.locator('#quick-filter');
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) await input.press(key);
+    const selected = page.locator('#quick-results [aria-selected="true"]');
+    assert.equal(await selected.getAttribute('id'), await input.getAttribute('aria-activedescendant'));
+    assert.equal(await selected.getAttribute('data-quick-command'), 'new-window');
+    await input.fill('找不到的命令或文件');
+    assert.equal(await input.getAttribute('aria-activedescendant'), null);
     await page.locator('#quick-filter').fill('溪边笔记');
     assert.deepEqual(await page.locator('[data-quick-document] strong').allTextContents(), labels);
     await page.locator('#quick-filter').press('Escape');
@@ -91,7 +112,7 @@ try {
     await page.locator('#document-tabs [role="tab"]').first().click();
     assert.match(await page.locator('#editor-host').innerText(), /我的示例改动/);
   });
-  console.log('PASS 欢迎页主次、新建入口一致、修改保留、同名草稿检索和 Esc 单次关闭');
+  console.log('PASS 欢迎页布局、目录跟随、新建入口、修改保留、命令面板键盘选中和同名草稿检索');
 } finally {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

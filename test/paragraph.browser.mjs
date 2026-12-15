@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { chromium, expect } from '@playwright/test';
+import { createServer } from 'vite';
+
+const vite = await createServer({ server: { host: '127.0.0.1', port: 5281, hmr: false, watch: null } });
+let browser;
+try {
+  await vite.listen();
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1120, height: 820 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(10000);
+  await page.goto(vite.resolvedUrls.local[0]);
+  const editor = page.locator('#editor-host .cm-content').first();
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  const lines = ['第一段 **远山**', '再走一段', '最后一段', '# 标题', '下面不动'];
+  await page.keyboard.insertText(lines.join('\n\n'));
+  const grip = page.locator('.paragraph-grip').first();
+  const guide = page.locator('.paragraph-guide').first();
+  const first = editor.locator('.md-widget').filter({ hasText: '第一段' });
+  await first.hover();
+  assert.ok(!await grip.isVisible());
+  await page.locator('[data-command=settings]:visible').first().click();
+  await page.locator('#preferences [name=paragraphMoves]').check();
+  await page.locator('#preferences button[type=submit]').click();
+  await page.waitForFunction(() => document.documentElement.dataset.paragraphMoves === 'on');
+  await first.hover({ position: { x: 12, y: 12 } });
+  await expect(grip).toBeVisible();
+  const third = editor.locator('.md-widget').filter({ hasText: '最后一段' });
+  await grip.hover();
+  await page.mouse.down();
+  await third.hover({ force: true });
+  await expect(guide).toBeVisible();
+  await page.mouse.up();
+  // Read the editor's Markdown, including formatting hidden by live preview.
+  const source = () => editor.evaluate(el => el.cmTile.root.view.state.doc.toString().split('\n\n').join('|'));
+  const swapped = [lines[1], lines[2], lines[0], ...lines.slice(3)];
+  await expect.poll(source).toBe(swapped.join('|'));
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(source).toBe(lines.join('|'));
+  await first.click();
+  await page.keyboard.press('ControlOrMeta+Alt+Shift+ArrowDown');
+  await expect.poll(source).toBe([lines[1], lines[0], ...lines.slice(2)].join('|'));
+  await page.keyboard.press('ControlOrMeta+Alt+Shift+ArrowUp');
+  await expect.poll(source).toBe(lines.join('|'));
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+Alt+Shift+ArrowDown');
+  await expect.poll(source).toBe(lines.join('|'));
+  await page.keyboard.press('ArrowRight');
+  await first.hover();
+  await grip.hover();
+  await page.mouse.down();
+  await third.hover({ force: true });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect.poll(source).toBe(lines.join('|'));
+  await editor.locator('.md-widget').filter({ hasText: '标题' }).hover();
+  assert.ok(!await grip.isVisible());
+  assert.deepEqual(errors, []);
+  console.log('PASS 默认关闭、真实指针拖动、撤销、双向快捷键、选区保护、Esc 取消及标题隔离');
+} finally {
+  await browser?.close();
+  await vite.close();
+}
