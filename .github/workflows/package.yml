@@ -7,7 +7,7 @@ name: package
 # electron-builder 在 CI 环境里会默认尝试发布到 GitHub Releases；--publish never
 # 关掉这一行为，package 作业只有 contents: read 权限，真正挂载草稿由收尾作业完成。
 # CSC_IDENTITY_AUTO_DISCOVERY=false 避免在没有证书时去钥匙串或证书库里找签名身份并失败。
-# macOS 仍会按 package.json 的 mac.identity="-" 做临时签名（ad-hoc），
+# macOS 仍会按 package.json 的 mac.sign.identity="-" 做临时签名（ad-hoc），
 # afterSign 在打 dmg 之前执行 codesign --verify --deep --strict，失败则整次构建失败。
 # macos-latest 是 Apple Silicon runner，--arm64 为本机架构。
 #

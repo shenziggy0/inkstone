@@ -4,7 +4,7 @@ const { execFileSync } = require("child_process")
 const path = require("path")
 
 // electron-builder / @electron/osx-sign signs nested Mach-O, frameworks and
-// helpers inside-out when mac.identity is "-". This hook runs after that
+// helpers inside-out when mac.sign.identity is "-". This hook runs after that
 // signature exists and before the dmg target is built. A non-zero codesign
 // status fails the build, so a broken ad-hoc signature never gets packaged.
 async function afterSign(context) {
