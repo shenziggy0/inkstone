@@ -2,6 +2,13 @@
 
 本项目的 notable 变更按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 记录，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 安全
+
+- 将 Vite 升级至 8.4.4，修复开发服务器在网络暴露时的远程代码执行问题（GHSA-p4f5-76q4-ffq7）。
+- 将 electron-builder 升级至 27.0.0-alpha.18，清除打包链中 glob、semver 等中危依赖告警，并按 v27 迁移打包配置；macOS 仍使用临时签名且不公证。
+
 ## [1.0.0] - 2026-12-15
 
 ### 新增

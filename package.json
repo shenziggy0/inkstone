@@ -14,39 +14,33 @@
     "build": "vite build",
     "test": "node --test test/*.test.js",
     "visual": "node test/visual-check.mjs",
-    "package:mac": "npm run build && electron-builder --mac dir",
-    "package:win": "npm run build && electron-builder --win nsis",
+    "package:mac": "npm run build && electron-builder --mac dir --publish never",
+    "package:win": "npm run build && electron-builder --win nsis --publish never",
     "package:linux": "npm run build && electron-builder --linux AppImage --publish never",
-    "package": "npm run build && electron-builder",
+    "package": "npm run build && electron-builder --publish never",
     "postinstall": "node scripts/patch-node-gyp-tar.cjs"
   },
   "build": {
     "appId": "app.inkstone.editor",
     "productName": "Inkstone",
     "icon": "build/icon.png",
-    "npmRebuild": false,
-    "files": [
-      "dist/**/*",
-      "electron/**/*",
-      "src/links.js",
-      "LICENSE",
-      "package.json"
-    ],
+    "updateManifest": false,
     "directories": {
       "output": "release"
     },
     "mac": {
       "category": "public.app-category.productivity",
-      "identity": "-",
-      "hardenedRuntime": false,
-      "gatekeeperAssess": false,
       "notarize": false,
-      "strictVerify": true,
-      "timestamp": "none",
       "target": [
         "dmg",
         "zip"
-      ]
+      ],
+      "sign": {
+        "identity": "-",
+        "hardenedRuntime": false,
+        "strictVerify": true,
+        "timestamp": "none"
+      }
     },
     "dmg": {
       "backgroundColor": "#ffffff",
@@ -89,7 +83,6 @@
       ],
       "category": "Office",
       "synopsis": "Local-first Markdown editor",
-      "syncDesktopName": true,
       "desktop": {
         "entry": {
           "Name": "Inkstone",
@@ -113,7 +106,19 @@
         "mimeType": "text/markdown",
         "role": "Editor"
       }
-    ]
+    ],
+    "nativeModules": {
+      "npmRebuild": false
+    },
+    "fileOptions": {
+      "files": [
+        "dist/**/*",
+        "electron/**/*",
+        "src/links.js",
+        "LICENSE",
+        "package.json"
+      ]
+    }
   },
   "dependencies": {
     "fflate": "^0.8.3",
@@ -142,11 +147,11 @@
     "@playwright/test": "^1.65.0",
     "dompurify": "^3.5.1",
     "electron": "^45.2.3",
-    "electron-builder": "^26.18.0",
+    "electron-builder": "27.0.0-alpha.18",
     "highlight.js": "^11.12.0",
     "lucide-static": "^1.78.0",
     "mermaid": "^12.3.0",
-    "vite": "^8.3.6"
+    "vite": "^8.4.4"
   },
   "overrides": {
     "tar@^7": "8.1.0",
