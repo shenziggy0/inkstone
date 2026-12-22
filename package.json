@@ -73,6 +73,7 @@
     },
     "afterSign": "./scripts/verify-macos-ad-hoc.cjs",
     "win": {
+      "publish": null,
       "target": [
         "nsis"
       ]
