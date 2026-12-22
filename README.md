@@ -11,7 +11,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/evidence/inkstone-v1-dark.webp">
-    <img src="docs/evidence/inkstone-v1-light.webp" alt="墨页的写作台、可编辑示例和本篇目录" width="880">
+    <img src="docs/evidence/inkstone-v1-light.webp" alt="墨页 1.0 的写作台、可编辑示例和本篇目录" width="880">
   </picture>
 </p>
 
@@ -32,7 +32,9 @@
 - **主题与专注写作**：支持浅色、深色、纸张和自定义 CSS 主题；提供大纲、命令面板、专注模式与打字机模式。
 - **本地导出**：支持自包含 HTML、无样式 HTML、整篇 PNG、PDF，以及复制为 Markdown / HTML。
 
-## v1.0.0 快速上手
+## 快速上手
+
+1.1.0 默认使用「简洁写作」，文件名居中，正文铺满写作区。点左上角的侧栏按钮查看大纲或文件，多篇文稿同时打开时显示标签栏。需要常驻排版工具时，在「偏好设置 → 外观 → 布局」选择「完整工作台」。两种布局分别记住侧栏的开合状态。
 
 | 想做的事 | 操作 |
 | --- | --- |
