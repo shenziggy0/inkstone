@@ -28,14 +28,22 @@ try {
   await page.locator('.cm-content').waitFor();
   // ── Iteration 10: the default writing layout keeps the manuscript prominent ──
   assert.equal(await page.evaluate(() => document.documentElement.dataset.ui), 'typora', '默认应为 Typora 极简外观');
-  assert.equal(await page.locator('.brand').isVisible(), true, '墨页标识应位于单行标题栏');
+  assert.equal(await page.locator('.brand').isVisible(), false, '简洁写作不应显示工作台品牌栏');
   assert.equal(await page.locator('.tabbar').isVisible(), false, '默认不应有标签栏');
   assert.equal(await page.locator('.formatbar').isVisible(), false, '默认不应有排版工具栏');
   assert.equal(await page.locator('.sidebar').isVisible(), false, '侧栏默认隐藏，像 Typora 首次打开');
   assert.ok(await page.locator('#statistics').isVisible(), '右下角字数仍应可见');
-  const shell = await page.evaluate(() => {
+  await page.locator('#editor-host .md-widget h1').first().waitFor();
+  const shell = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const name = document.querySelector('#location').getBoundingClientRect();
+    const heading = document.querySelector('#editor-host .md-widget h1');
     const root = getComputedStyle(document.documentElement);
     return {
+      titleOffset: name.x + name.width / 2 - innerWidth / 2,
+      statusHeight: document.querySelector('.statusbar').getBoundingClientRect().height,
+      guideLeft: document.querySelector('.main-pane').getBoundingClientRect().left,
+      headingRule: getComputedStyle(heading).borderBottomWidth,
       topbar: document.querySelector('.topbar').getBoundingClientRect().height,
       contentWidth: document.querySelector('.cm-content').getBoundingClientRect().width,
       fontSize: getComputedStyle(document.querySelector('.cm-editor')).fontSize,
@@ -45,7 +53,14 @@ try {
       editorWidth: root.getPropertyValue('--editor-width').trim()
     };
   });
-  assert.equal(shell.topbar, 64, '极简标题栏应为 64px');
+  assert.equal(shell.topbar, 38, '简洁标题栏应为 38px');
+  assert.ok(Math.abs(shell.titleOffset) <= 1, '文件名居中');
+  assert.equal(shell.guideLeft, 0, '欢迎页收起文稿库后不再占用侧栏');
+  assert.equal(shell.headingRule, '1px');
+  assert.ok(shell.statusHeight <= 28, '字数栏保留单行');
+  if (process.platform === 'darwin') {
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition().y), 12);
+  }
   assert.equal(shell.fontSize, '16px', '正文默认字号应为 16px');
   assert.ok(Math.abs(parseFloat(shell.leading) - 25.6) < 0.6, `正文行高应为 1.6，实际 ${shell.leading}`);
   assert.equal(shell.paper, 'rgb(255, 255, 255)', '浅色主题应使用白色纸面');
@@ -64,7 +79,7 @@ try {
   console.log('STEP default Typora-like chrome (title bar, typography, paper, sidebar toggle)');
   // Tab inside CodeMirror indents the manuscript. The welcome actions must
   // be reachable from the toolbar before keyboard navigation enters it.
-  await page.locator('.topbar [data-command="settings"]').focus();
+  await page.locator('.topbar [data-command="toolbar-menu"]').focus();
   for (const command of ['welcome-new', 'welcome-open']) {
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.command), command);
@@ -108,7 +123,7 @@ try {
   await page.locator('.tabbar').waitFor({ state: 'hidden' });
   console.log('STEP first-run bold reveal, second tab, welcome switching, and unsaved trash notice');
   if (process.platform !== 'darwin') {
-    // One 64px row: the application topbar is the title bar, the native menu bar
+    // One 38px row: the application topbar is the title bar, the native menu bar
     // is hidden and the system window buttons sit in a theme-aware overlay.
     const shellInfo = await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
@@ -122,14 +137,14 @@ try {
       const style = getComputedStyle(topbar);
       return {
         height: topbar.getBoundingClientRect().height,
-        paddingRight: parseFloat(style.paddingRight),
+        paddingRight: innerWidth - document.querySelector('.overflow-action').getBoundingClientRect().right,
         drag: style.webkitAppRegion,
         interactive: getComputedStyle(topbar.querySelector('.icon-button')).webkitAppRegion,
         menuDisplay: getComputedStyle(document.querySelector('.app-menu-button')).display,
         controls: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--titlebar-controls-width'))
       };
     });
-    assert.equal(bar.height, 64, '应用 topbar 就是标题栏，高度应为 64px');
+    assert.equal(bar.height, 38, '应用标题栏高度应为 38px');
     assert.equal(bar.drag, 'drag', '标题栏必须是窗口拖动区域');
     assert.equal(bar.interactive, 'no-drag', '标题栏按钮不得落在拖动区域');
     assert.notEqual(bar.menuDisplay, 'none', 'Windows / Linux 上应显示“菜单”按钮');
@@ -156,15 +171,22 @@ try {
     await page.waitForTimeout(200);
     const darkOverlay = await app.evaluate(() => globalThis.__overlays.at(-1) || null);
     assert.ok(darkOverlay, '切换主题后必须调用 setTitleBarOverlay');
-    assert.equal(darkOverlay.height, 64, '标题栏覆盖层高度应保持 64px');
-    const windowToken = name => page.evaluate(key => getComputedStyle(document.documentElement).getPropertyValue(key).trim(), name);
-    assert.equal(darkOverlay.color, await windowToken('--window-edge'), '深色窗口按钮区应与工具栏底色一致');
-    assert.equal(darkOverlay.symbolColor, await windowToken('--color-title'), '深色窗口按钮符号应跟随标题文字颜色');
+    assert.equal(darkOverlay.height, 38, '标题栏覆盖层高度应保持 38px');
+    const overlayMatchesBar = color => page.evaluate(value => {
+      const sample = document.createElement('div');
+      sample.style.backgroundColor = value;
+      document.body.append(sample);
+      const matches = getComputedStyle(sample).backgroundColor === getComputedStyle(document.querySelector('.topbar')).backgroundColor;
+      sample.remove();
+      return matches;
+    }, color);
+    assert.ok(await overlayMatchesBar(darkOverlay.color), '深色窗口按钮区应与工具栏底色一致');
+    assert.equal(darkOverlay.symbolColor, '#edf2fa', '深色标题栏应使用浅色窗口符号');
     await page.locator('[data-command="theme"]').click();
     await page.locator('[data-command="theme"]').click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     const lightOverlay = await app.evaluate(() => globalThis.__overlays.at(-1));
-    assert.equal(lightOverlay.color, await windowToken('--window-edge'), '浅色窗口按钮区应与工具栏底色一致');
+    assert.ok(await overlayMatchesBar(lightOverlay.color), '浅色窗口按钮区应与工具栏底色一致');
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       if (globalThis.__originalOverlay) win.setTitleBarOverlay = globalThis.__originalOverlay;
@@ -175,14 +197,16 @@ try {
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.topbar')).paddingRight), '10px', '全屏下不应再为窗口按钮留出空间');
     await page.evaluate(() => window.desktop.fullscreen());
     await page.waitForFunction(() => !document.body.classList.contains('is-fullscreen'), null, { timeout: 10000 });
-    assert.ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.topbar')).paddingRight)) >= bar.controls, '退出全屏后必须重新让出窗口按钮的位置');
-    console.log('STEP Windows title bar: one 64px row, native menu popup, theme-aware overlay');
+    assert.ok(await page.evaluate(() => innerWidth - document.querySelector('.overflow-action').getBoundingClientRect().right) >= bar.controls, '退出全屏后必须重新让出窗口按钮的位置');
+    console.log('STEP Windows title bar: one 38px row, native menu popup, theme-aware overlay');
   }
   // The dense workbench stays available for users who want tabs / toolbar.
   await page.locator('[data-command="settings"]').click();
   await page.locator('#preferences [name="uiMode"]').selectOption('workbench');
   await page.locator('#preferences button[type="submit"]').click();
   await page.waitForFunction(() => document.documentElement.dataset.ui === 'workbench');
+  assert.ok(await page.locator('.brand').isVisible(), '完整工作台保留品牌栏');
+  assert.equal((await page.locator('.topbar').boundingBox()).height, 64);
   assert.ok(await page.locator('.tabbar').isVisible(), '工作台应恢复标签栏');
   assert.ok(await page.locator('.formatbar').isVisible(), '工作台应恢复排版工具栏');
   assert.ok(await page.locator('.sidebar').isVisible(), '工作台应恢复侧栏');

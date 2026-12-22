@@ -13,15 +13,17 @@ const formatGroups = [
 
 export function workspaceHTML(native, modKey) {
   return `<header class="topbar">
-    <button class="app-menu-button" data-command="app-menu" aria-label="菜单" title="菜单">菜单</button>
-    <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="" draggable="false"><span class="brand-name">墨页</span><span class="brand-latin" lang="en">Inkstone</span></div>
-    <div class="library-actions"><button type="button" class="library-toggle" data-command="sidebar" aria-label="切换侧边栏" title="切换侧边栏">${icon('panel')}<span>文稿库</span></button></div>
+    <div class="window-tools">
+      <button class="app-menu-button" data-command="app-menu" aria-label="菜单" title="菜单">菜单</button>
+      <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="" draggable="false"><span class="brand-name">墨页</span><span class="brand-latin" lang="en">Inkstone</span></div>
+      <div class="library-actions"><button type="button" class="library-toggle" data-command="sidebar" aria-label="切换侧边栏" title="切换侧边栏">${icon('panel')}<span>文稿库</span></button></div>
+    </div>
     <div class="document-location">${icon('file')}<span id="location">未命名.md</span>${native ? button('favorite','收藏文稿','star') : ''}</div>
     <div class="top-actions">
       ${native ? `<button class="desk-launcher" data-command="desk" title="写作台">${icon('desk')}<span>写作台</span></button>` : ''}
-      <button type="button" class="palette-launcher" data-command="quick-open" aria-haspopup="dialog" title="搜索命令或文件">${icon('search')}<span>搜索命令或文件</span><kbd aria-hidden="true">${native && modKey === '⌘' ? '⇧⌘O' : modKey + 'P'}</kbd></button>
+      <button type="button" class="palette-launcher" aria-label="搜索命令或文件" data-command="quick-open" aria-haspopup="dialog" title="搜索命令或文件">${icon('search')}<span>搜索命令或文件</span><kbd aria-hidden="true">${native && modKey === '⌘' ? '⇧⌘O' : modKey + 'P'}</kbd></button>
       <div class="glass-group document-tools">
-        ${button('new', '新建文档', 'compose')}${button('open', '打开文档', 'open')}
+        <div class="file-actions">${button('new', '新建文档', 'compose')}${button('open', '打开文档', 'open')}</div>
         <div class="editor-actions">${button('find', '查找与替换', 'find')}${button('source', '切换源码模式', 'code')}<button type="button" class="icon-button save-button" data-command="save" title="保存文档" aria-label="保存文档">${icon('save')}${icon('check')}</button></div>
       </div>
       <button class="export-button" data-command="export" aria-label="导出" title="导出文档">${icon('arrow')}<span>导出</span></button>

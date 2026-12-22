@@ -52,3 +52,17 @@ test('a BOM is preserved and never doubled', () => {
   assert.equal(applyEol('\uFEFF# 标题\n\n正文改\n', context), '\uFEFF# 标题\r\n\r\n正文改\r\n');
   assert.equal(applyEol('# 标题\n', context), '# 标题\r\n', '没有 BOM 的文本不会凭空长出 BOM');
 });
+
+test('三种换行混排时，清空中间行不合并相邻换行，撤销后字节保持一致', () => {
+  const endings = ['\r', '\n', '\r\n'];
+  for (const a of endings) for (const b of endings) for (const c of endings) {
+    const source = `甲${a}乙${b}丙${c}末`;
+    const context = createEolContext(source);
+    const body = toLf(source);
+    for (const remove of ['乙', '丙']) {
+      const edited = body.replace(remove, '');
+      assert.equal(toLf(applyEol(edited, context)), edited, JSON.stringify({ source, remove }));
+      assert.equal(applyEol(body, context), source);
+    }
+  }
+});

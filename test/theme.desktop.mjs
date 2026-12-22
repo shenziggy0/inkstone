@@ -46,7 +46,8 @@ body { font-family: 'Fixture Serif', Georgia, serif; color: var(--text-color); b
 `);
 await fs.writeFile(path.join(themes, 'slow.css'), ':root { --theme-order: slow; }\n');
 await fs.writeFile(path.join(themes, 'fast.css'), ':root { --theme-order: fast; }\n');
-await fs.writeFile(path.join(themes, 'legacy.css'), `.topbar { color: rgb(9, 8, 7); }
+await fs.writeFile(path.join(themes, 'legacy.css'), `:root { --color-ink: #eee; --color-paper: #333; }
+.topbar { color: rgb(9, 8, 7); }
 .prose { --qa-legacy-color: rgb(21, 20, 19); }
 .prose p { background-image: URL("data:image/png;base64,AA"); }
 `);
@@ -75,7 +76,7 @@ try {
   const manuscript = page.locator('#write');
   const builtInPaperWidth = (await paper.boundingBox()).width;
   const builtInHeading = await page.locator('.md-widget h1').first().evaluate(el => getComputedStyle(el).color);
-  assert.equal(builtInHeading, 'rgb(24, 35, 56)', '内置浅色主题的标题应使用墨蓝色');
+  assert.equal(builtInHeading, 'rgb(51, 51, 51)', '简洁写作的内置浅色标题与正文使用相同墨色');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await page.locator('[data-command="settings"]').click();
@@ -234,9 +235,15 @@ try {
   await page.waitForFunction(() => document.querySelector('#custom-theme')?.textContent.includes('.topbar'));
   const legacy = await page.evaluate(() => ({
     topbar: getComputedStyle(document.querySelector('.topbar')).color,
+    ink: getComputedStyle(document.querySelector('#write .cm-live-line')).color,
+    heading: getComputedStyle(document.querySelector('#write .md-widget h1')).color,
+    paper: getComputedStyle(document.querySelector('#editor-host .cm-editor')).backgroundColor,
     style: document.querySelector('#custom-theme').textContent
   }));
   assert.equal(legacy.topbar, 'rgb(9, 8, 7)');
+  assert.equal(legacy.ink, 'rgb(238, 238, 238)');
+  assert.equal(legacy.paper, 'rgb(51, 51, 51)');
+  assert.equal(legacy.heading, legacy.ink, '旧深色主题未指定标题颜色时应跟随正文');
   assert.doesNotMatch(legacy.style, /url\(["']URL\(/);
 
   // A slow read for the previous theme must not overwrite the newer choice.

@@ -5,9 +5,9 @@ import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { HighlightStyle, syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput, syntaxTree } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
-import { search, searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
+import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { closeBrackets, closeBracketsKeymap, autocompletion } from '@codemirror/autocomplete';
-import { documentFindPanel } from './document-find.js';
+import { documentSearch } from './document-find.js';
 import { paragraphMoves } from './paragraph.js';
 import { sectionRange, sectionRanges, folds, foldSection, foldDecorations } from './sections.js';
 import { writingCompletion } from './completions.js';
@@ -16,12 +16,25 @@ import { renderMarkdown, renderDocument, renderDiagrams, renderMath, escapeHTML,
 import { onLanguageLoaded } from './highlight.js';
 import { ensureMathEngine, onMathLoaded } from './math-engine.js';
 import { linkAt } from './links.js';
-import { buildSourceMap, sourceOffsetAt, imageSourceOffset } from './source-map.js';
+import { buildSourceMap, sourceOffsetAt, imageSourceOffset, scalarBoundary } from './source-map.js';
 import { inlineMarks } from './inline-marks.js';
 import { liveBlock, blockReveal, documentLines } from './live-preview.js';
 import { tableCellRanges, cellSourceRange, normalizeCellMarkdown, parseTables, rowPrefix } from './table.js';
-import { applyEol, createEolContext, toLf } from './eol.js';
+import { applyEol, createEolContext, editableLine, toLf } from './eol.js';
 import { containerEnter } from './container-enter.js';
+
+// Folder search reports 1-based UTF-16 columns in the stored document.
+export function searchHitSelection(doc, line, column = 1, length = 0) {
+  const target = doc.line(Math.min(Math.max(line, 1), doc.lines));
+  const start = Math.min(Math.max(column - 1, 0), target.length);
+  const end = Math.min(target.length, start + Math.max(length, 0));
+  // Even a stale hit or a legacy pattern matching one UTF-16 unit must not
+  // leave an isolated surrogate when the writer replaces the selection.
+  const splitsPair = i => i > 0 && target.text.codePointAt(i - 1) > 0xffff;
+  const from = target.from + start - Number(splitsPair(start));
+  const to = end === start ? from : target.from + end + Number(splitsPair(end));
+  return EditorSelection.range(from, to);
+}
 
 /**
  * Translate a screen point into a document position. Rendered blocks are
@@ -40,10 +53,12 @@ function resolveDocPosition(view, x, y) {
       const imageOffset = imageSourceOffset(info.source, image.getAttribute('alt') || '');
       if (imageOffset >= 0) offset = imageOffset;
     }
-    return info.toDoc(offset);
+    return Number.isInteger(offset) ? info.toDoc(scalarBoundary(info.source, offset)) : null;
   }
   const position = view.posAtCoords({ x, y });
-  return typeof position === 'number' && position >= 0 ? position : null;
+  if (typeof position !== 'number' || position < 0) return null;
+  const line = view.state.doc.lineAt(position);
+  return line.from + scalarBoundary(line.text, position - line.from);
 }
 
 const modeEffect = StateEffect.define();
@@ -263,7 +278,7 @@ class MarkdownWidget extends WidgetType {
    * selection. It is part of `eq` so a selection change reuses the DOM through
    * `updateDOM` instead of rebuilding it (and losing Mermaid / KaTeX trees).
    */
-  constructor(source, from, to, id, html, selected = false) { super(); Object.assign(this, { source, from, to, id, html, selected }); }
+  constructor(source, from, to, id, html, selected, references, block) { super(); Object.assign(this, { source, from, to, id, html, selected, references, block }); }
   eq(other) { return this.source === other.source && this.from === other.from && this.to === other.to && this.id === other.id && this.html === other.html && this.selected === other.selected; }
   /**
    * A block that only moved (typically because text was typed in an earlier
@@ -309,10 +324,10 @@ class MarkdownWidget extends WidgetType {
     };
     element.dataset.from = info.from;
     element.dataset.to = info.to;
-    info.map = buildSourceMap(element, info.source);
+    info.map = buildSourceMap(element, info.source, this.references, this.block);
     // Fall back to the block start (after a heading marker) when a click lands
     // on generated UI with no source counterpart, e.g. math, diagrams, TOC.
-    info.fallback = info.source.match(/^#{1,6} /)?.[0].length || 0;
+    info.fallback = info.source.match(/^\uFEFF?(?: {0,3}#{1,6}[ \t]+)?/)[0].length;
     // Consumed by resolveDocPosition for cross-block drag selection.
     element._inkstone = info;
     const toDocOffset = info.toDoc;
@@ -858,7 +873,10 @@ function parsedFor(source, id) {
   // block HTML and the token ranges, which keeps caret movement cheap even
   // in long technical documents. `document` holds the normalised text and the
   // line table the active block is sliced and parsed from.
-  if (blockCache.key !== key) blockCache = { key, ...renderDocument(source, id, { mathNumbering: numbering }), document: documentLines(source) };
+  if (blockCache.key !== key) {
+    const { env, ...rendered } = renderDocument(source, id, { mathNumbering: numbering });
+    blockCache = { key, ...rendered, document: documentLines(source, env) };
+  }
   return blockCache;
 }
 
@@ -1131,7 +1149,7 @@ function liveDecorations(state, id) {
   const source = state.doc.toString();
   const { tokens, blocks, document, imageRoot, footnoteHtml } = parsedFor(source, id);
   const collapsed = state.field(folds);
-  const htmlByStart = new Map(blocks.map(block => [block.start, block.html]));
+  const blocksByStart = new Map(blocks.map(block => [block.start, block]));
   const ranges = [], occupied = new Uint8Array(state.doc.lines), coveredLines = new Uint8Array(state.doc.lines);
   let lastBlockRendered = false;
   // Before any interaction, the caret at offset 0 must not turn the first
@@ -1244,11 +1262,12 @@ function liveDecorations(state, id) {
       continue;
     }
     const text = state.doc.sliceString(from, to, '\n');
-    const html = htmlByStart.get(start) ?? renderMarkdown(text, id, { mathNumbering: mathNumberingEnabled(), imageRoot });
+    const block = blocksByStart.get(start);
+    const html = block?.html ?? renderMarkdown(text, id, { mathNumbering: mathNumberingEnabled(), imageRoot });
     // A block strictly inside one selection range is a middle block: it stays
     // typeset (no Markdown revealed, no layout change) and is only tinted.
     const selected = selection.some(range => !range.empty && range.from <= from && range.to >= to);
-    ranges.push(Decoration.replace({ widget: new MarkdownWidget(text, from, to, id, html, selected), block: true }).range(from, to));
+    ranges.push(Decoration.replace({ widget: new MarkdownWidget(text, from, to, id, html, selected, document.references, block), block: true }).range(from, to));
   }
   // Link references (`[ref]: url`) and footnote definitions (`[^fn]: ...`)
   // carry no top-level token.map in markdown-it; apply live-preview formatting
@@ -1497,7 +1516,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       EditorView.lineWrapping, placeholder('开始写作，输入 / 插入内容，输入 [[ 引用文稿'),
       // Panel labels and prompts follow the Chinese interface.
       EditorState.phrases.of(CHINESE_PHRASES),
-      search({ top: true, createPanel: documentFindPanel }),
+      documentSearch,
       keymap.of([
         { key: 'ArrowDown', run: view => verticalBlockStep(view, true) },
         { key: 'ArrowUp', run: view => verticalBlockStep(view, false) },
@@ -1636,17 +1655,15 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: toLf(value) }, selection: { anchor: 0 } });
       view.focus();
     },
-    jump(line) { const target = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines)); view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true }); view.focus(); },
+    jump(line) { const target = editableLine(view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines))); view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true }); view.focus(); },
     /**
      * Put the caret on a search hit (1-based line and column) and select the
      * match. Positions are clamped because the document may have changed since
      * the search ran.
      */
     jumpTo(line, column = 1, length = 0) {
-      const target = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines));
-      const from = target.from + Math.min(Math.max(column - 1, 0), target.length);
-      const to = Math.min(target.to, from + Math.max(length, 0));
-      view.dispatch({ selection: EditorSelection.range(from, to), scrollIntoView: true });
+      const selection = searchHitSelection(view.state.doc, line, column, length);
+      view.dispatch({ selection, scrollIntoView: true });
       view.focus();
     },
     jumpTop() { cursorDocStart(view); view.focus(); },
@@ -1719,7 +1736,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       const first = view.state.doc.lineAt(selection.from), last = view.state.doc.lineAt(selection.to);
       const changes = [];
       for (let n = first.number; n <= last.number; n++) {
-        const line = view.state.doc.line(n);
+        const line = editableLine(view.state.doc.line(n));
         const old = line.text.match(/^(?:#{1,6}\s|>\s|[-*+]\s(?:\[[ xX]\]\s)?)/)?.[0] || '';
         changes.push({ from: line.from, to: line.from + old.length, insert: prefix });
       }
@@ -1730,7 +1747,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       const first = view.state.doc.lineAt(selection.from), last = view.state.doc.lineAt(selection.to);
       const changes = [];
       for (let n = first.number; n <= last.number; n++) {
-        const line = view.state.doc.line(n);
+        const line = editableLine(view.state.doc.line(n));
         const match = line.text.match(/^(#{1,6})\s+/);
         const level = match ? match[1].length : 0;
         const next = delta === 0 ? 0 : Math.max(1, Math.min(6, level + delta));
@@ -1743,7 +1760,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       const first = view.state.doc.lineAt(selection.from), last = view.state.doc.lineAt(selection.to);
       const changes = [];
       for (let n = first.number, i = 1; n <= last.number; n++, i++) {
-        const line = view.state.doc.line(n);
+        const line = editableLine(view.state.doc.line(n));
         const old = line.text.match(/^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s)?/)?.[0] || '';
         changes.push({ from: line.from, to: line.from + old.length, insert: kind === 'ordered' ? `${i}. ` : '- ' });
       }

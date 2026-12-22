@@ -10,7 +10,13 @@ function buildMatcher(query, { caseSensitive = false, regex = false } = {}) {
   const text = String(query ?? '');
   if (!text) return null;
   const flags = caseSensitive ? 'g' : 'gi';
-  const expression = new RegExp(regex ? text : escapeRegExp(text), flags);
+  // Prefer whole code points for regexes such as ".". Retain support for
+  // legacy escapes accepted only by non-Unicode JavaScript expressions.
+  let expression;
+  if (regex) {
+    try { expression = new RegExp(text, flags + 'u'); }
+    catch { expression = new RegExp(text, flags); }
+  } else expression = new RegExp(escapeRegExp(text), flags);
   return { expression, test: line => { expression.lastIndex = 0; return expression.exec(line); } };
 }
 
@@ -20,12 +26,14 @@ function lineMatches(expression, line) {
   expression.lastIndex = 0;
   let match;
   while (ranges.length < MAX_RESULTS_PER_FILE && (match = expression.exec(line))) {
-    // A zero-width match (`^`, `\b`) still marks one character so the snippet
-    // has something to highlight; the loop then advances by hand.
-    const length = Math.max(1, match[0].length);
-    ranges.push([match.index, match.index + length]);
-    expression.lastIndex = match.index + length;
-    if (expression.lastIndex >= line.length) break;
+    const end = match.index + match[0].length;
+    ranges.push([match.index, end]);
+    // A zero-width result is an insertion point. Advance only the scanner,
+    // never the selection, and never resume inside a surrogate pair.
+    if (!match[0].length) {
+      if (end === line.length) break;
+      expression.lastIndex = end + (line.codePointAt(end) > 0xffff ? 2 : 1);
+    }
   }
   return ranges;
 }

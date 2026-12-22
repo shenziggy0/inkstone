@@ -18,8 +18,9 @@ function splitLines(text) {
   const lines = [];
   let start = 0;
   for (let index = 0; index < text.length; index++) {
-    if (text[index] !== '\n') continue;
-    const end = index > start && text[index - 1] === '\r' ? index - 1 : index;
+    if (text[index] !== '\n' && text[index] !== '\r') continue;
+    const end = index;
+    if (text[index] === '\r' && text[index + 1] === '\n') index++;
     lines.push({ text: text.slice(start, end), break: text.slice(end, index + 1) });
     start = index + 1;
   }
@@ -29,7 +30,14 @@ function splitLines(text) {
 
 /** Disk text -> the LF text CodeMirror holds internally. */
 export function toLf(text) {
-  return String(text ?? '').replace(/\r\n/g, '\n');
+  return String(text ?? '').replace(/\r\n?/g, '\n');
+}
+
+// Formatting a first-line prefix must never insert before or consume the BOM.
+export function editableLine(line) {
+  return line.from === 0 && line.text.startsWith(BOM)
+    ? { from: 1, text: line.text.slice(1) }
+    : line;
 }
 
 /** Which newline style a file uses, and whether it mixes the two. */
@@ -38,10 +46,10 @@ export function detectEol(text) {
   const body = bom ? text.slice(1) : text;
   const crlf = (body.match(/\r\n/g) || []).length;
   const lf = (body.match(/(?<!\r)\n/g) || []).length;
-  // A tie (or a file without any line break) falls back to CRLF only when the
-  // file actually contains CRLF; otherwise LF is the safe default.
-  const eol = crlf > 0 && crlf >= lf ? '\r\n' : '\n';
-  return { bom, eol, crlf, lf, mixed: crlf > 0 && lf > 0 };
+  const cr = (body.match(/\r(?!\n)/g) || []).length;
+  // Keep the previous CRLF tie-break for mixed Windows and Unix files.
+  const eol = cr > Math.max(crlf, lf) ? '\r' : crlf > 0 && crlf >= lf ? '\r\n' : '\n';
+  return { bom, eol, crlf, lf, mixed: [crlf, lf, cr].filter(Boolean).length > 1 };
 }
 
 /**
@@ -56,7 +64,7 @@ export function createEolContext(text) {
 /**
  * LF text -> text in the file's newline style.
  *
- * Pure LF / pure CRLF files are converted wholesale. For mixed files the
+ * Files with only LF, CRLF or CR are converted wholesale. For mixed files the
  * unchanged common prefix and suffix lines keep their original break, and the
  * changed region uses the file's majority style.
  */
@@ -73,7 +81,7 @@ export function applyEol(text, context) {
   while (suffix < lines.length - prefix && suffix < baseline.length - prefix
     && lines[lines.length - 1 - suffix].text === baseline[baseline.length - 1 - suffix].text) suffix++;
   const shift = baseline.length - lines.length;
-  let output = bom;
+  let output = bom, previousBreak = '';
   for (const [index, line] of lines.entries()) {
     output += line.text;
     if (!line.break) continue;
@@ -82,7 +90,12 @@ export function applyEol(text, context) {
         : null;
     // A matched baseline line may have had no final break (its old last line),
     // in which case the newly typed break uses the majority style.
-    output += source?.break ? source.break : eol;
+    let nextBreak = source?.break || eol;
+    // CR + an empty line + LF would decode as a single CRLF. Preserve the
+    // preceding CR and encode the second break as a separate CRLF.
+    if (!line.text && previousBreak === '\r' && nextBreak === '\n') nextBreak = '\r\n';
+    output += nextBreak;
+    previousBreak = nextBreak;
   }
   return output;
 }

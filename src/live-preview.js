@@ -457,7 +457,7 @@ export function liveBlock(document, startLine, endLine, editingLines, caretLines
   };
 
   const references = document.references || new Set();
-  const footnotes = document.footnotes || new Set();
+  const footnotes = references.footnotes || document.footnotes || new Set();
   const isDefined = label => references.has(referenceLabel(label));
 
   const link = (node, kind) => {
@@ -631,6 +631,11 @@ export function liveBlock(document, startLine, endLine, editingLines, caretLines
     if (front) classify(front.from, front.to, 'plain');
   }
 
+  const hasBom = startLine === 0 && document.bom;
+  if (hasBom && caretLines?.has(0)) {
+    caretLines = new Map(caretLines);
+    caretLines.set(0, caretLines.get(0).map(col => Math.max(0, col - 1)));
+  }
   const parseText = maskBlockLines(texts, startLine, editingLines, caretLines);
   const stack = [];
   syntaxParser.parse(parseText).iterate({
@@ -780,7 +785,21 @@ export function liveBlock(document, startLine, endLine, editingLines, caretLines
     lines.push(info);
   }
 
-  return { length: blockText.length, lines, groups };
+  // The parser ignores the initial BOM, while CodeMirror counts it. Restore
+  // block-relative coordinates everywhere and line-relative ones on line 1.
+  if (hasBom && lines.length) {
+    const first = lines[0];
+    first.text = '\uFEFF' + first.text;
+    first.length++;
+    for (const span of [groups, first.prefixes, first.marks, first.styles, first.replacements].flat()) {
+      span.from++;
+      span.to++;
+      if (span.checkOffset != null) span.checkOffset++;
+    }
+    first.prefix = combinePrefixes(first.prefixes);
+    for (let i = 1; i < lines.length; i++) lines[i].offset++;
+  }
+  return { length: blockText.length + (hasBom ? 1 : 0), lines, groups };
 }
 
 function pushLineMarks(info, marks, lineFrom, lineTo) {

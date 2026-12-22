@@ -236,33 +236,35 @@ export const syntaxParser = base.configure([GFM, Subscript, Superscript, Emoji, 
  * markdown-it's `token.map` reports. Blocks are parsed one at a time by
  * `liveBlock()`, so no document-wide syntax tree is kept here.
  */
-export function documentLines(source) {
-  let text = String(source ?? '').replace(/^\uFEFF/, '');
+export function documentLines(source, env) {
+  const raw = String(source ?? '');
+  const bom = raw.startsWith('\uFEFF');
+  let text = bom ? raw.slice(1) : raw;
   if (text.includes('\r')) text = text.replace(/\r\n?/g, '\n');
   const lineStarts = [0];
   for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lineStarts.push(at + 1);
-  // Reference definitions live in their own block but apply to every other
-  // block, so the labels are collected once for the whole document. Links are
-  // only resolved against them: `[a][b]` stays literal text when `b` is not
-  // defined, exactly like the reading view. The scan is a deliberately cheap
-  // approximation of markdown-it's block rule (it does not track fences).
-  const references = new Set();
-  const footnotes = new Set();
-  for (const match of text.matchAll(/^ {0,3}\[([^\]\n]+)\]:/gm)) {
-    const label = match[1].trim();
-    if (label.startsWith('^')) {
-      const name = label.slice(1);
-      if (name && !/\s/.test(name)) footnotes.add(name);
-    } else {
-      references.add(referenceLabel(label));
-    }
+  // Reuse the exact block parse that produced the widget. Standalone callers
+  // have no render plan, so ask the same parser when definitions are possible.
+  if (!env && text.includes(']:')) {
+    env = {};
+    renderParser.parse(text, env);
   }
-  return { source: text, lineStarts, references, footnotes };
+  const references = new ReferenceLabels(env);
+  return { source: text, lineStarts, references, footnotes: references.footnotes, bom };
 }
 
-/** CommonMark's link-label comparison: whitespace collapsed, case folded. */
+// Markdown-it folds link labels, but footnote names are case-sensitive.
+// Keep both on the per-document index passed to rendered blocks and cells.
+class ReferenceLabels extends Set {
+  constructor(env) {
+    super(Object.keys(env?.references || {}));
+    this.definitions = env?.references;
+    this.footnotes = new Set(Object.keys(env?.footnotes?.refs || {}).map(key => key.slice(1)));
+  }
+}
+
 export function referenceLabel(label) {
-  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+  return renderParser.utils.normalizeReference(label);
 }
 
 // ── Entities ────────────────────────────────────────────────────────────────

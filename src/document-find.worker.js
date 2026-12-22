@@ -1,7 +1,7 @@
 // Store the ranges returned by the full scan. Starting a regex again at a hit
 // would discard the preceding text needed by lookbehinds and multiline anchors.
 import { EditorState } from '@codemirror/state';
-import { SearchQuery } from '@codemirror/search';
+import { DocumentSearchQuery } from './document-query.js';
 
 const blockSize = 1024;
 let state, blocks = [], total = 0;
@@ -47,7 +47,7 @@ self.onmessage = ({ data }) => {
   }
   if (data.query) {
     wordChars = data.wordChars;
-    indexMatches(new SearchQuery(data.query));
+    indexMatches(new DocumentSearchQuery(data.query));
   }
   self.postMessage({ id: data.id, total, selected: selectedNumber(data.selection) });
 };

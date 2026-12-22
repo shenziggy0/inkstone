@@ -67,3 +67,9 @@ test('image clicks resolve to the start of the alt text', () => {
   assert.equal(imageSourceOffset('no image here', '图片'), -1);
   assert.equal(imageSourceOffset('![](a.png)', ''), -1);
 });
+
+test('数字实体和 Emoji 的 UTF-16 索引回到各自的完整源码区间', () => {
+  assert.deepEqual(offsets(':smile:😄', '😄😄'), [0, 0, 7, 7]);
+  assert.deepEqual(offsets('&#110;note', 'nnote'), [0, 6, 7, 8, 9]);
+  assert.deepEqual(offsets('&#x1f600;😀', '😀😀'), [0, 0, 9, 9]);
+});

@@ -160,6 +160,42 @@ export const parser = createMarkdownParser({
 installSelectionPositions(parser);
 
 
+// A second grammar may see [^a][label](url) as a single reference.
+// For pointer mapping record what the renderer actually consumed, before
+// it merges text tokens. Normal rendering and export do not request spans.
+for (const name of ['link', 'image', 'footnote_ref', 'footnote_inline', 'html_inline', 'entity', 'escape', 'backticks', 'autolink']) {
+  const { fn, alt } = parser.inline.ruler.__rules__.find(rule => rule.name === name);
+  parser.inline.ruler.at(name, (state, silent) => {
+    const map = state.env.sourceMap;
+    if (silent || !map || state.src !== map.source) return fn(state, silent);
+    const from = state.pos;
+    if (!fn(state, silent)) return false;
+    const to = state.pos;
+    if (name === 'link') {
+      const end = state.md.helpers.parseLinkLabel(state, from, true);
+      if (end >= 0) map.spans.push({ from, to: from + 1 }, { from: end, to });
+    } else if (name === 'entity') {
+      map.spans.push({ from, to, replacement: state.tokens.at(-1).content });
+    } else if (name === 'backticks' || name === 'escape' || name === 'autolink') {
+      map.spans.push({ from, to, literal: true });
+    } else {
+      map.spans.push({ from, to });
+    }
+    return true;
+  }, { alt });
+}
+
+export function inlineSourceSpans(source, references) {
+  const spans = [];
+  const env = { sourceMap: { source, spans }, references: references?.definitions };
+  // Footnote parsing numbers each occurrence. Never mutate the live registry.
+  if (references?.footnotes?.size && source.includes('[^')) {
+    env.footnotes = { refs: Object.fromEntries(Array.from(references.footnotes, key => [':' + key, -1])) };
+  }
+  parser.inline.parse(source, parser, env, []);
+  return spans;
+}
+
 // The app-wide "公式自动编号" preference. Pure helpers accept an explicit
 // `mathNumbering` option; the editor and export use this fallback so both paths
 // render the same document with the same numbering. The value is per renderer
@@ -246,17 +282,28 @@ parser.renderer.rules.front_matter = (tokens, index, _options, env) => {
 const ALERTS = { NOTE: '提示', TIP: '技巧', IMPORTANT: '重要', WARNING: '警告', CAUTION: '注意' };
 const defaultBlockquote = parser.renderer.rules.blockquote_open || ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options));
 const alertMarker = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i;
+// Identify alerts during parsing so cached and freshly rendered widgets
+// have the same inline text and source line range.
+parser.core.ruler.push('inkstone_alerts', ({ tokens }) => {
+  for (const [index, token] of tokens.entries()) {
+    if (token.type !== 'blockquote_open') continue;
+    const inline = tokens.slice(index + 1, index + 6).find(child => child.type === 'inline');
+    const match = inline?.content?.match(alertMarker);
+    if (!match) continue;
+    token.meta = { ...token.meta, alert: match[1].toUpperCase() };
+    const first = inline.children?.[0];
+    if (first?.type === 'text') first.content = first.content.replace(alertMarker, '');
+    if (first?.content === '' && inline.children?.[1]?.type === 'softbreak') inline.children.splice(0, 2);
+    inline.content = inline.content.slice(match[0].length);
+    // token.map belongs to the full source (also used for selection export).
+    // Only the visible body starts after a marker on a line of its own.
+    inline.meta = { ...inline.meta, bodyLineOffset: match[0].split('\n').length - 1 };
+  }
+});
 parser.renderer.rules.blockquote_open = (tokens, index, options, env, self) => {
-  // A blockquote wraps a paragraph, so the inline token is a few slots later.
-  const inline = tokens.slice(index + 1, index + 6).find(token => token.type === 'inline');
-  const match = inline?.content?.match(alertMarker);
-  if (!match) return defaultBlockquote(tokens, index, options, env, self);
-  const kind = match[1].toUpperCase();
+  const kind = tokens[index].meta?.alert;
+  if (!kind) return defaultBlockquote(tokens, index, options, env, self);
   tokens[index].attrJoin('class', `alert alert-${kind.toLowerCase()}`);
-  const first = inline.children?.[0];
-  if (first?.type === 'text') first.content = first.content.replace(alertMarker, '');
-  if (first?.content === '' && inline.children?.[1]?.type === 'softbreak') inline.children.splice(0, 2);
-  inline.content = inline.content.replace(alertMarker, '');
   const quote = defaultBlockquote(tokens, index, options, env, self);
   // The label is editor chrome; the alert blockquote and its body are content.
   if (env?.chrome === false) return quote;
@@ -696,7 +743,7 @@ export function renderDocument(source, documentId, options = {}) {
     const entry = entries[index];
     const html = injectColumnWidths(entry.html, plan.widths, tableOffset);
     tableOffset += entry.tables;
-    return { start: group.start, end: group.end, html };
+    return { start: group.start, end: group.end, html, tokens: group.tokens };
   });
   const footnoteStart = plan.tokens.findIndex(token => token.type === 'footnote_block_open');
   const footnoteHtml = footnoteStart >= 0
@@ -704,7 +751,7 @@ export function renderDocument(source, documentId, options = {}) {
     : '';
   // Returning the tokens lets the editor reuse this single parse for its
   // decoration ranges instead of parsing the whole file on every caret move.
-  return { tokens: plan.tokens, blocks, stats, math: plan.math, imageRoot: plan.imageRoot, footnoteHtml };
+  return { tokens: plan.tokens, blocks, stats, math: plan.math, imageRoot: plan.imageRoot, footnoteHtml, env: plan.env };
 }
 
 /**

@@ -13,7 +13,7 @@ const MAX_LINE_LENGTH = 240;
 // traversal would dominate the cost of one query.
 const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'target', 'build', 'out', '.next', '.cache']);
 const MARKDOWN_FILE = /\.(md|markdown|mdown|txt)$/i;
-const UTF8 = new TextDecoder('utf-8', { fatal: false });
+const UTF8 = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
 // The same extensions the workspace tree lists. Exported so the file-tree
 // operations and the search cannot drift apart.
@@ -21,7 +21,7 @@ const isMarkdownFile = name => MARKDOWN_FILE.test(String(name ?? ''));
 
 /** Trim one line to a readable window around its first match. */
 function snippetOf(line, ranges) {
-  const indent = line.match(/^[ \t]*/)[0].length;
+  const indent = Math.min(line.match(/^[ \t]*/)[0].length, ranges[0][0]);
   let text = line.slice(indent);
   let shifted = ranges.map(([from, to]) => [from - indent, to - indent]);
   if (text.length <= MAX_LINE_LENGTH) return { text, ranges: shifted };
@@ -36,23 +36,31 @@ function snippetOf(line, ranges) {
   return { text, ranges: shifted };
 }
 
+// The store and CodeMirror retain the BOM. Omit it from matching (including
+// ^ anchors) and snippets, but count it in the first line's editor column.
+function searchableLines(source) {
+  const text = String(source);
+  const bom = text.startsWith('\uFEFF') ? 1 : 0;
+  return { lines: text.slice(bom).split(/\r\n?|\n/), bom };
+}
+
 /**
  * Matches of one file's text. `overrides` wins over the bytes on disk, so an
  * open document with unsaved edits is searched as the user sees it.
  */
 function searchText(source, matcher, { maxPerFile = MAX_RESULTS_PER_FILE } = {}) {
-  const lines = String(source).replace(/\r\n?/g, '\n').split('\n');
+  const { lines, bom } = searchableLines(source);
   const matches = [];
   for (let index = 0; index < lines.length && matches.length < maxPerFile; index++) {
     const ranges = lineMatches(matcher.expression, lines[index]);
     if (!ranges.length) continue;
-    matches.push(searchHit(lines[index], index, ranges));
+    matches.push(searchHit(lines[index], index, ranges, bom));
   }
   return matches;
 }
 
-function searchHit(line, index, ranges) {
-  return { line: index + 1, column: ranges[0][0] + 1, ...snippetOf(line, ranges) };
+function searchHit(line, index, ranges, bom) {
+  return { line: index + 1, column: ranges[0][0] + 1 + (index === 0 ? bom : 0), ...snippetOf(line, ranges) };
 }
 
 /** The worker enforces its matching budget locally, independent of message latency. */
@@ -122,12 +130,12 @@ async function searchFolder(root, query, options = {}) {
     const limit = Math.min(maxPerFile, maxResults - result.total);
     const matches = regex ? [] : searchText(source, matcher, { maxPerFile: limit });
     if (regex) {
-      const lines = String(source).replace(/\r\n?/g, '\n').split('\n');
+      const { lines, bom } = searchableLines(source);
       for (let index = 0; index < lines.length && matches.length < limit && !token.cancelled; index++) {
         const ranges = await matchRegexLine(text, lines[index], caseSensitive, token);
         if (token.cancelled) break;
         if (ranges === null) result.skippedSlow++;
-        else if (ranges.length) matches.push(searchHit(lines[index], index, ranges));
+        else if (ranges.length) matches.push(searchHit(lines[index], index, ranges, bom));
       }
     }
     if (!matches.length) return;

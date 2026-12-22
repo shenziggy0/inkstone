@@ -582,3 +582,75 @@ test('Save As preserves the relative image root while migrating a colliding past
   assert.equal(await fs.readFile(path.join(to, 'assets', 'pasted.png'), 'utf8'), 'existing target image');
   assert.equal(await fs.readFile(path.join(to, 'assets', 'pasted-1.png'), 'utf8'), 'source image');
 });
+
+test('不完整的 Unicode 字符不能覆盖文稿，恢复副本保留原编辑内容', async t => {
+  const { root, store } = await fixture(t);
+  const file = path.join(root, '混排.md');
+  const original = '\uFEFF# :smile:note😀\r\n';
+  await fs.writeFile(file, original);
+  const doc = await store.open(file);
+  const malformed = original.replace('😀', '\ud83dX\ude00');
+  await store.update(doc.id, malformed);
+  await assert.rejects(store.save(doc.id, undefined, { migrateAssets: true }), /字符不完整/);
+  assert.deepEqual(await fs.readFile(file), Buffer.from(original));
+  assert.equal(store.get(doc.id).dirty, true);
+  const backup = JSON.parse(await fs.readFile(path.join(store.recoveryDirectory, doc.id + '.json'), 'utf8'));
+  assert.equal(backup.content, malformed);
+  const fixed = original.replace('note', 'noXte');
+  await store.update(doc.id, fixed);
+  await store.save(doc.id);
+  assert.deepEqual(await fs.readFile(file), Buffer.from(fixed));
+});
+
+test('保存拒绝后重载，异常草稿保留原始 JSON 和可独立恢复的永久副本', async t => {
+  const { root, store } = await fixture(t);
+  const file = path.join(root, '原稿.md');
+  const good = '\uFEFF原件😀\r\n';
+  await fs.writeFile(file, good);
+  const doc = await store.open(file);
+  const recovery = path.join(store.recoveryDirectory, doc.id + '.json');
+  const copies = [];
+  for (const bad of ['草稿\ud83dX\ude00', '前\ud83d', '\ude00后']) {
+    await store.update(doc.id, bad);
+    await assert.rejects(store.save(doc.id), /字符不完整/);
+    const original = await fs.readFile(recovery);
+    const result = await store.reload(doc.id);
+    assert.equal(result.content, good);
+    assert.equal(result.dirty, false);
+    assert.equal(await fs.readFile(file, 'utf8'), good);
+    assert.deepEqual(await fs.readFile(recovery), original);
+    assert.match(result.discarded, /\.json$/);
+    const copy = JSON.parse(await fs.readFile(result.discarded, 'utf8'));
+    assert.equal(copy.content, bad);
+    assert.equal(copy.id, doc.id);
+    copies.push([result.discarded, bad]);
+  }
+  await store.update(doc.id, '正确的新版本');
+  await store.save(doc.id);
+  await store.close(doc.id);
+  assert.equal(new Set(copies.map(([name]) => name)).size, copies.length);
+  for (const [name, bad] of copies) {
+    const isolated = await fs.mkdtemp(path.join(root, 'restore-'));
+    await fs.copyFile(name, path.join(isolated, 'draft.json'));
+    const [recovered] = await new DocumentStore(isolated).recoverAll();
+    assert.equal(recovered.content, bad);
+    assert.equal(recovered.dirty, true);
+  }
+  assert.equal(await fs.readFile(file, 'utf8'), '正确的新版本');
+});
+
+test('异常草稿无法写入永久副本时，重载失败并保留本地状态', async t => {
+  const { root, store } = await fixture(t);
+  const file = path.join(root, '未重载.md');
+  await fs.writeFile(file, '原件');
+  const doc = await store.open(file);
+  const text = '草稿\ud800';
+  await store.update(doc.id, text);
+  await fs.writeFile(path.join(store.recoveryDirectory, 'discarded'), '占用目录名');
+  await assert.rejects(store.reload(doc.id));
+  assert.equal(store.get(doc.id).content, text);
+  assert.equal(store.get(doc.id).dirty, true);
+  const record = JSON.parse(await fs.readFile(path.join(store.recoveryDirectory, doc.id + '.json'), 'utf8'));
+  assert.equal(record.content, text);
+  assert.equal(await fs.readFile(file, 'utf8'), '原件');
+});

@@ -1,5 +1,7 @@
 import './styles.css';
 import './workspace.css';
+import './writing.css';
+import { syncPdfSettings, titleBarMetrics } from './window-preferences.js';
 import { installLinkPreview, offerLinkRepair } from './link-tools.js';
 import './paragraph.css';
 import { documentHref } from './completions.js';
@@ -47,7 +49,7 @@ let recentFiles = [], lastSessionKey = '', quitting = false;
 let welcomeId = null;
 // Filled from bootstrap: which title bar the main process draws, and the
 // platform-specific name of the deleted-files location.
-let titleBarInfo = { overlay: false, height: 64, controlsWidth: 0, trashName: '废纸篓' };
+let titleBarInfo = { overlay: false, heights: { typora: 38, workbench: 64 }, controlsWidth: 0, trashName: '废纸篓' };
 let appPlatform = '';
 const trashName = () => titleBarInfo.trashName || '废纸篓';
 // UI selectors must not resolve into an identically named Markdown element.
@@ -339,7 +341,7 @@ function updateCount(node, value) {
   if (value === previous) return;
   node.dataset.value = value;
   node.textContent = counts.format(value);
-  if (!Number.isFinite(previous) || reduceMotion.matches) return;
+  if (!Number.isFinite(previous) || reduceMotion.matches || prefs.uiMode !== 'workbench') return;
   node.getAnimations().forEach(animation => animation.cancel());
   node.animate([{ transform: `translateY(${value > previous ? 8 : -8}px)`, opacity: .4 }, { transform: 'none', opacity: 1 }],
     { duration: 220, easing: 'cubic-bezier(.22,1,.36,1)' });
@@ -513,7 +515,9 @@ function snippetHTML(match) {
   let html = '', cursor = 0;
   for (const [from, to] of match.ranges || []) {
     if (from < cursor) continue;
-    html += escapeHTML(text.slice(cursor, from)) + `<mark>${escapeHTML(text.slice(from, to))}</mark>`;
+    html += escapeHTML(text.slice(cursor, from));
+    html += from === to ? '<mark class="search-caret" aria-label="插入位置"></mark>'
+      : `<mark>${escapeHTML(text.slice(from, to))}</mark>`;
     cursor = to;
   }
   return html + escapeHTML(text.slice(cursor));
@@ -550,7 +554,7 @@ function drawSearchResults() {
   if (!results || !results.files.length) { list.innerHTML = ''; return; }
   list.innerHTML = results.files.map(file => `<div class="search-file" role="listitem">
     <div class="search-file-heading"><strong>${escapeHTML(file.name)}</strong><span>${escapeHTML(file.relative)}</span></div>
-    ${file.matches.map(match => `<button class="search-hit" data-search-hit ${file.documentId ? `data-search-document="${escapeHTML(file.documentId)}"` : `data-search-path="${escapeHTML(file.path)}"`} data-search-line="${match.line}" data-search-column="${match.column}" data-search-length="${(match.ranges[0]?.[1] ?? 1) - (match.ranges[0]?.[0] ?? 0)}">
+    ${file.matches.map(match => `<button class="search-hit" data-search-hit ${file.documentId ? `data-search-document="${escapeHTML(file.documentId)}"` : `data-search-path="${escapeHTML(file.path)}"`} data-search-line="${match.line}" data-search-column="${match.column}" data-search-length="${match.ranges[0][1] - match.ranges[0][0]}">
       <span class="search-line">${match.line}</span><span class="search-text">${snippetHTML(match)}</span>
     </button>`).join('')}
   </div>`).join('');
@@ -1501,10 +1505,28 @@ async function applyCustomTheme(value) {
   node.textContent = css;
   if (!node.isConnected) document.head.append(node);
 }
+function sizeTitleBar() {
+  const root = document.documentElement;
+  if (!root.dataset.ui) return;
+  const zoom = bridge.getZoomFactor?.() ?? titleBarInfo.zoom;
+  const metrics = titleBarMetrics(titleBarInfo, root.dataset.ui, zoom);
+  root.style.setProperty('--titlebar-height', `${metrics.height}px`);
+  root.style.setProperty('--titlebar-controls-width', `${metrics.controls}px`);
+  root.style.setProperty('--traffic-light-space', `${metrics.trafficLights}px`);
+}
+if (native) {
+  window.addEventListener('resize', sizeTitleBar);
+  window.addEventListener('focus', sizeTitleBar);
+}
+async function zoomWindow(delta) {
+  titleBarInfo.zoom = await api('zoom', delta);
+  sizeTitleBar();
+}
 function applyPreferences() {
   const custom = String(prefs.theme).startsWith('custom:');
   const theme = prefs.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : custom ? 'light' : prefs.theme;
   document.documentElement.dataset.theme = theme;
+  document.documentElement.toggleAttribute('data-custom-theme', custom);
   document.documentElement.dataset.editorFont = prefs.editorFont || 'system';
   document.documentElement.dataset.paragraphMoves = prefs.paragraphMoves ? 'on' : 'off';
   document.documentElement.dataset.toolbar = prefs.toolbarStyle || 'standard';
@@ -1514,7 +1536,14 @@ function applyPreferences() {
   $('#sidebar-resizer').setAttribute('aria-valuenow', Number(prefs.sidebarWidth) || 240);
   // Retain the stored layout IDs for existing installations and custom themes.
   const ui = prefs.uiMode === 'workbench' ? 'workbench' : 'typora';
-  document.documentElement.dataset.ui = ui;
+  if (document.documentElement.dataset.ui !== ui) {
+    document.documentElement.dataset.ui = ui;
+    // Move the same buttons so keyboard navigation follows their visual order.
+    const files = $('.topbar .file-actions');
+    if (ui === 'typora') $('.window-tools').append(files);
+    else $('.document-tools').prepend(files);
+    sizeTitleBar();
+  }
   syncSidebar();
   $('[data-command="focus"]').setAttribute('aria-pressed', String(!!prefs.focus));
   const themeButton = $('.status-actions [data-command="theme"]');
@@ -1861,7 +1890,7 @@ async function savePdfPreset() {
   const bounded = next.slice(0, 20);
   try {
     const saved = await api('settings', { pdfPresets: bounded });
-    Object.assign(prefs, saved);
+    syncPdfSettings(prefs, saved);
     refreshPdfPresetSelect(name);
     $('#pdf-preset-name').value = name;
     notify(`已保存 PDF 预设：${name}`);
@@ -1875,7 +1904,7 @@ async function deletePdfPreset() {
   if (!preset) { notify('请先选择一个预设。', true); return; }
   try {
     const saved = await api('settings', { pdfPresets: pdfPresets().filter(entry => entry.name !== preset.name) });
-    Object.assign(prefs, saved);
+    syncPdfSettings(prefs, saved);
     refreshPdfPresetSelect('');
     $('#pdf-preset-name').value = '';
     notify(`已删除 PDF 预设：${preset.name}`);
@@ -1957,7 +1986,7 @@ async function exportDocument(format) {
     // repeatable, but only after the save succeeded: cancelling the dialog must
     // not change a preset or another document's defaults.
     if (format === 'pdf') {
-      try { const saved = await api('settings', { pdfExport: pdfConfig }); Object.assign(prefs, saved); } catch { /* the file is already saved */ }
+      try { const saved = await api('settings', { pdfExport: pdfConfig }); syncPdfSettings(prefs, saved); } catch { /* the file is already saved */ }
     }
     notify(`已导出：${result}`, false, result);
   }
@@ -2000,9 +2029,9 @@ async function runCommand(command, detail) {
       'panel-outline': () => { sideMode = 'outline'; setSidebarVisible(true); drawSidebar(); },
       'panel-files': () => { sideMode = 'files'; setSidebarVisible(true); drawSidebar(); },
       'panel-articles': () => { sideMode = 'articles'; setSidebarVisible(true); drawSidebar(); },
-      'zoom-in': () => api('zoom', 1),
-      'zoom-out': () => api('zoom', -1),
-      'zoom-reset': () => api('zoom', 0),
+      'zoom-in': () => zoomWindow(1),
+      'zoom-out': () => zoomWindow(-1),
+      'zoom-reset': () => zoomWindow(0),
       fullscreen: () => api('fullscreen'),
       'themes-folder': () => api('openThemesFolder'),
       'history-folder': () => api('history'),
@@ -2154,7 +2183,7 @@ async function runCommand(command, detail) {
         // before drawing the dialog so another window's saved preset and the
         // last successful PDF defaults are visible here too.
         const latestSettings = await api('settings').catch(() => null);
-        if (latestSettings && typeof latestSettings === 'object') Object.assign(prefs, latestSettings);
+        syncPdfSettings(prefs, latestSettings);
         const external = ['docx', 'odt', 'epub', 'tex', 'rst'];
         // The browser preview only knows the browser's print dialog and a
         // download; it must not advertise PNG or the main-process PDF options.
@@ -2827,8 +2856,7 @@ try {
   capabilities = await api('capabilities').catch(() => capabilities);
   appPlatform = initial.platform;
   if (initial.titleBar) titleBarInfo = { ...titleBarInfo, ...initial.titleBar };
-  document.documentElement.style.setProperty('--titlebar-height', `${titleBarInfo.height}px`);
-  document.documentElement.style.setProperty('--titlebar-controls-width', `${titleBarInfo.controlsWidth || 0}px`);
+  sizeTitleBar();
   document.body.classList.toggle('frameless', native && appPlatform === 'darwin');
   // Windows / Linux: the topbar is the title bar, and the menu button replaces
   // the hidden native menu bar.

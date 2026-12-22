@@ -1,0 +1,185 @@
+/* The writing layout uses the whole window as a single sheet. Keep these
+   colors on the application, away from print, export and user theme CSS. */
+:root[data-ui="typora"] #app {
+  --workspace-inset: 0px;
+  --window-edge: var(--color-paper);
+  --writing-control: 30px;
+}
+:root[data-ui="typora"][data-theme="light"]:not([data-custom-theme]) #app {
+  --color-ink: #333;
+  --color-secondary: #494949;
+  --color-title: #292929;
+  --color-muted: #686868;
+  --color-rule: #e7e7e7;
+  --color-sidebar: #fafafa;
+  --color-subtle: #f6f6f6;
+  --color-code: #f6f8fa;
+  --color-hover: #eee;
+  --color-selected: #e4edf7;
+  --color-action-text: #346fa9;
+}
+:root[data-ui="typora"][data-theme="dark"]:not([data-custom-theme]) #app {
+  --color-paper: #303030;
+  --color-surface: #373737;
+  --color-sidebar: #292929;
+  --color-subtle: #353535;
+  --color-code: #252525;
+  --color-hover: #444;
+  --color-title: #f1f1f1;
+  --color-ink: #dedede;
+  --color-secondary: #d0d0d0;
+  --color-muted: #b1b1b1;
+  --color-rule: #494949;
+  --color-selected: #394d63;
+  --color-action-text: #93c2ef;
+}
+
+/* Equal outer tracks center short names independently of the native controls.
+   Their intrinsic minimum keeps long names clear of both sets of buttons. */
+:root[data-ui="typora"] {
+  & body .topbar {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, auto) 1fr;
+    gap: 6px;
+    padding-inline: 10px;
+    min-height: var(--writing-control);
+  }
+  & .window-tools, & .file-actions, & .overflow-action { display: flex; align-items: center; }
+  & .frameless:not(.is-fullscreen) .window-tools { padding-left: calc(var(--traffic-light-space, 91px) - 10px); }
+  & .titlebar-overlay:not(.is-fullscreen) .top-actions { padding-right: var(--titlebar-controls-width); }
+  & .top-actions { justify-content: flex-end; }
+  & .top-actions, & .editor-actions, & .glass-group { gap: 0; }
+  & .library-actions, & .editor-actions { padding: 0; border: 0; margin: 0; }
+  & .brand, & .library-toggle span, & .document-location > svg,
+  & .topbar :is(.export-button span, .palette-launcher span, .palette-launcher kbd, .desk-launcher, .inspector-action) { display: none; }
+  & .document-location {
+    position: relative; justify-content: center; gap: 0; max-width: 42vw;
+    padding-inline: var(--writing-control); color: var(--color-secondary);
+  }
+  & .document-location button { position: absolute; right: 0; }
+  & .topbar button:not(.app-menu-button) {
+    width: var(--writing-control); height: var(--writing-control);
+    min-height: 0; min-width: 0; padding: 0;
+    justify-content: center; border: 0; border-radius: 5px;
+    background: transparent; color: var(--color-muted); transform: none;
+  }
+  & .topbar button::after, & .status-actions button::after { content: none; }
+  & .topbar button svg { width: 16px; height: 16px; }
+  & .topbar button:is(:hover,:focus-visible,[aria-expanded="true"],[aria-pressed="true"]) {
+    color: var(--color-title); background: var(--color-hover);
+  }
+  & .topbar button[aria-pressed="true"] { color: var(--color-action-text); }
+  &[data-toolbar="minimal"] .file-actions [data-command="open"] { display: none; }
+  & .focus-mode .file-actions { display: none; }
+
+  & .workspace { --workspace-inset: 0px; }
+  & .sidebar-hidden .workspace:has(> .welcome-actions) { --rail: 0px; }
+  & .main-pane {
+    border: 0; border-radius: 0; box-shadow: none;
+    --page-inset: clamp(18px, 5cqi, 30px);
+    --page-top: 30px; --page-end: 100px;
+  }
+  & .tabbar { background: var(--color-paper); border-top: 1px solid var(--color-rule); }
+  & .document-tab.active::before { background: var(--color-subtle); box-shadow: none; }
+
+  /* The guide uses the regular outline on demand, without a second rail. */
+  & .desk-index { display: none; }
+  & body .welcome-actions {
+    grid-area: 1 / 2; justify-self: center; width: min(100%, var(--editor-width));
+    padding: 0 24px; background: var(--color-paper);
+  }
+  & .workspace:has(> .welcome-actions:not([hidden])) .main-pane { grid-row: 2; --page-top: 16px; }
+  & .welcome-actions .desk-actions { display: flex; gap: 14px; padding: 0; border: 0; }
+  & .welcome-actions .desk-actions button {
+    flex: none; min-height: 32px; padding: 4px 6px; gap: 6px;
+    background: transparent; border: 0; border-radius: 4px; box-shadow: none;
+    font-weight: 500; color: var(--color-action-text); transform: none;
+  }
+  & .welcome-actions .desk-actions button:hover { background: var(--color-hover); }
+  & .desk-actions svg { width: 15px; height: 15px; }
+  & .desk-actions kbd { color: var(--color-muted); }
+
+  & .sidebar { background: var(--color-sidebar); }
+  & .sidebar-tabs { background: transparent; margin: 0 10px 8px; padding: 0; border-radius: 0; border-bottom: 1px solid var(--color-rule); }
+  & .sidebar-tabs::after, & .sidebar-tabs svg { display: none; }
+  & .sidebar-tabs button { border-radius: 0; border-bottom: 2px solid transparent; }
+  & .sidebar-tabs button[aria-selected="true"] { color: var(--color-title); border-bottom-color: currentColor; }
+  & .sidebar :is(.open-document, .file-item, .outline-item, summary) { border-radius: 4px; }
+  & .open-document:has([aria-current="true"]) { box-shadow: none; }
+  & .library-heading { margin-block: 2px; }
+  & .library-heading h2 { font-size: 13px; font-weight: 600; }
+  & .open-documents { padding-bottom: 8px; }
+  & .open-documents-heading { margin-bottom: 3px; }
+  & .sidebar-context { margin-top: 2px; }
+  & .sidebar-footer > span { display: none; }
+
+  & .statusbar { border: 0; gap: 6px; padding: 0 10px env(safe-area-inset-bottom); font-size: 12px; }
+  & .statusbar :is(.document-status, .reading-controls) { min-height: 26px; font-size: inherit; }
+  & .status-actions { padding: 0; border: 0; }
+  & .status-actions button { transform: none; }
+  & .statusbar #statistics { padding-block: 3px; }
+  & #statistics > span { min-width: 0; }
+  & #save-status { padding-left: 0; }
+  & #save-status::before { display: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-ui="typora"] {
+    & .editor-mount { --copy-button-opacity: 0; }
+    & .statusbar:not(:hover,:focus-within) :is(#save-status[data-state="saved"], .status-breadcrumb) { opacity: 0; }
+    & .statusbar :is(.status-actions .icon-button, .restore-tools) { width: 28px; height: 26px; min-height: 0; min-width: 0; }
+    & .tabbar { height: 36px; padding: 0 8px; }
+    & .tabbar .icon-button { height: 30px; width: 30px; }
+    & .document-tab > [role="tab"] { height: 28px; }
+    & .sidebar-tabs button { min-height: 34px; }
+    & .sidebar :is(.library-heading,.sidebar-context) .icon-button,
+    & .sidebar .open-document-close { width: 30px; min-width: 30px; height: 30px; min-height: 30px; }
+    & .sidebar :is(.outline-item,.file-item,.open-document-name,summary,.sidebar-footer button) { min-height: 30px; padding-block: 4px; }
+  }
+}
+@media (min-width: 761px) {
+  :root[data-ui="typora"] .sidebar { grid-row: 1 / -1; border-right: 1px solid var(--color-rule); }
+}
+@media (min-width: 1080px) {
+  :root[data-ui="typora"] #inspector { background: var(--color-sidebar); border-left: 1px solid var(--color-rule); padding: 6px 10px; }
+}
+@media (max-width: 760px) {
+  :root[data-ui="typora"] body .welcome-actions { grid-column: 1; }
+  :root[data-ui="typora"] .file-actions [data-command="open"] { display: none; }
+}
+@media (pointer: coarse) {
+  :root[data-ui="typora"] #app { --writing-control: 44px; }
+  :root[data-ui="typora"] .welcome-actions .desk-actions button { min-height: 44px; }
+}
+
+/* Keep the same metrics when CodeMirror exchanges a preview block for lines.
+   A user theme retains its own #write and active-line rules. */
+:root[data-ui="typora"]:not([data-custom-theme]) {
+  &[data-editor-font="system"] #editor-host { --font-display: var(--font-body); }
+  & #editor-host :is(.prose h1,.prose h2,.prose h3,.cm-lv-h1,.cm-lv-h2,.cm-lv-h3,.cm-heading-1,.cm-heading-2,.cm-heading-3) {
+    letter-spacing: normal; color: var(--color-ink);
+  }
+  & #editor-host :is(.prose h1,.prose h2,.cm-lv-h1,.cm-lv-h2,.cm-heading-1,.cm-heading-2) {
+    border-bottom: 1px solid var(--color-rule);
+  }
+  /* CodeMirror flanks hidden Markdown with zero-width, 1em caret buffers.
+     Align them inside the line box so they cannot raise its baseline. */
+  & #editor-host :is(.cm-lv-h1,.cm-lv-h2,.cm-heading-1,.cm-heading-2) > .cm-widgetBuffer {
+    vertical-align: top;
+  }
+  & #editor-host :is(.cm-lv-h4,.cm-lv-h5,.cm-lv-h6) { line-height: 1.4; }
+  & #editor-host .prose blockquote:not(.alert) {
+    color: var(--color-muted); background: transparent; border-left: 4px solid var(--color-rule);
+    border-radius: 0; padding: 0 1em;
+  }
+  & #editor-host .cm-prefix-quote { width: calc(1em + 4px); box-shadow: inset 4px 0 var(--color-rule); }
+  & #editor-host .prose pre.code-block { padding: 12px 16px; border: 0; border-radius: 4px; }
+  & #editor-host .prose .code-language { margin: 0 0 4px; font: 12px/1.5 var(--font-code); }
+  & #editor-host :is(.prose :not(pre) > code, .cm-lv-code) {
+    color: inherit; font-size: .9em; border-radius: 3px; padding: .1em .3em;
+  }
+  & #editor-host :is(.prose a,.cm-lv-link) { text-decoration: underline; text-underline-offset: 2px; }
+}
+/* Keep the editor-only copy control in its own rule for exportCSS(). */
+:root[data-ui="typora"] #editor-host .prose .code-copy {
+  top: 5px; min-height: 24px; min-width: 48px; border-radius: 4px;
+}

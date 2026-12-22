@@ -28,6 +28,7 @@ button[aria-pressed="true"], .topbar button[aria-expanded="true"] { color: var(-
   padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
   background: var(--window-edge);
 }
+.window-tools, .file-actions { display: contents; }
 .brand, .top-actions, .glass-group, .document-location, .export-button, .editor-actions, .library-toggle { display: flex; align-items: center; }
 .brand { flex: none; gap: 7px; color: var(--color-title); }
 .brand-mark { width: 34px; height: 34px; }
@@ -66,7 +67,7 @@ button[aria-pressed="true"], .topbar button[aria-expanded="true"] { color: var(-
 :is(.export-button, .primary, .welcome-actions button):focus-visible { outline-offset: 2px; }
 .app-menu-button, .overflow-action, .drawer-close, .sidebar-scrim, .restore-tools { display: none; }
 .frameless .topbar, .titlebar-overlay .topbar { -webkit-app-region: drag; }
-.frameless:not(.is-fullscreen) .topbar { padding-left: 91px; }
+.frameless:not(.is-fullscreen) .topbar { padding-left: var(--traffic-light-space, 91px); }
 :is(.frameless,.titlebar-overlay) .topbar button { -webkit-app-region: no-drag; }
 .titlebar-overlay .topbar { padding-right: calc(var(--titlebar-controls-width) + 12px); }
 .titlebar-overlay .app-menu-button { display: inline-flex; align-items: center; min-height: 36px; padding: 0 8px; color: var(--color-muted); }
@@ -194,12 +195,12 @@ button[aria-pressed="true"], .topbar button[aria-expanded="true"] { color: var(-
 #editor-host::after { content: ''; position: absolute; inset: 0 0 auto; height: 16px; z-index: 1; pointer-events: none; opacity: 0; background: linear-gradient(var(--color-paper),transparent); transition: opacity var(--dur-short); }
 #editor-host.has-scroll:not(:has(.cm-panels-top))::after { opacity: 1; }
 .cm-editor .cm-content { background-color: var(--inkstone-theme-paper,transparent); }
-#editor-host > .editor-mount > .cm-editor > .cm-scroller > .cm-content { width: 100%; padding: clamp(26px, 5vh, 48px) var(--page-inset) 48px !important; }
+#editor-host > .editor-mount > .cm-editor > .cm-scroller > .cm-content { width: 100%; padding: var(--page-top, clamp(26px, 5vh, 48px)) var(--page-inset) var(--page-end, 48px) !important; }
 .main-pane { --page-inset: clamp(24px, 4.6vw, 68px); }
 body.typewriter-mode #editor-host > .editor-mount > .cm-editor > .cm-scroller > .cm-content { padding-block: 35vh 45vh !important; }
 /* Keep preview typography in step with the editable Markdown line. */
-:where(#editor-host) :is(.prose h1, .cm-line.cm-lv-h1, .cm-line.cm-heading-1) { letter-spacing: -.035em; color: var(--color-title); }
-:where(#editor-host) :is(.prose h2, .prose h3, .cm-line.cm-lv-h2, .cm-line.cm-lv-h3) { letter-spacing: -.02em; color: var(--color-title); }
+:where(:root:not([data-custom-theme]) #editor-host) :is(.prose h1, .cm-line.cm-lv-h1, .cm-line.cm-heading-1) { letter-spacing: -.035em; color: var(--color-title); }
+:where(:root:not([data-custom-theme]) #editor-host) :is(.prose h2, .prose h3, .cm-line.cm-lv-h2, .cm-line.cm-lv-h3) { letter-spacing: -.02em; color: var(--color-title); }
 :where(#editor-host) .prose blockquote:where(:not(.alert)) {
   border-left: 3px solid var(--color-accent); border-radius: 0 9px 9px 0; padding: .85em 1.15em;
   background: color-mix(in srgb,var(--color-selected) 55%,var(--color-paper)); color: var(--color-secondary);
@@ -531,17 +532,17 @@ input[role="switch"]:checked::before { transform: translateX(18px); }
   .desk-actions kbd { display: none; }
 }
 @media (max-width: 540px) {
-  .frameless:not(.is-fullscreen) .topbar { padding-left: 84px; }
+  .frameless:not(.is-fullscreen) .topbar { padding-left: var(--traffic-light-space, 84px); }
   .frameless:not(.is-fullscreen) .brand { display: none; }
   .top-actions, .glass-group { gap: 2px; }
 }
 /* The built-in guide has a short outline with a single level of sections. */
-:where(.workspace:has(.welcome-actions:not([hidden]))) #editor-host :is(.prose h2, .cm-line.cm-heading-2, .cm-line.cm-lv-h2) {
+:where([data-ui="workbench"] .workspace:has(.welcome-actions:not([hidden]))) #editor-host :is(.prose h2, .cm-line.cm-heading-2, .cm-line.cm-lv-h2) {
   font: 650 1.25em/1.4 var(--font-body); letter-spacing: -.015em;
   padding-bottom: 0 !important;
 }
 @container manuscript (max-width: 460px) {
-  :where(.workspace:has(.welcome-actions:not([hidden]))) #editor-host :is(.prose h1, .cm-line.cm-heading-1, .cm-line.cm-lv-h1) {
+  :where([data-ui="workbench"] .workspace:has(.welcome-actions:not([hidden]))) #editor-host :is(.prose h1, .cm-line.cm-heading-1, .cm-line.cm-lv-h1) {
     font-size: 1.75em; text-wrap: balance;
   }
 }

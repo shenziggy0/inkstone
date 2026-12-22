@@ -7,13 +7,16 @@ import { _electron as electron } from '@playwright/test';
 
 const project = path.resolve(import.meta.dirname, '..');
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inkstone-workspace-'));
-const file = path.join(root, '山间手记.md');
-await fs.copyFile(path.join(project, 'docs/assets/logo-256.png'), path.join(root, 'figure.png'));
+// Keep the app's own Markdown history out of the folder search corpus.
+const corpus = path.join(root, 'manuscripts');
+await fs.mkdir(corpus);
+const file = path.join(corpus, '山间手记.md');
+await fs.copyFile(path.join(project, 'docs/assets/logo-256.png'), path.join(corpus, 'figure.png'));
 const contents = '# 山间手记\n\n![正文配图](figure.png)\n\n' + Array.from({ length: 18 }, (_, i) => `## 第 ${i + 1} 段\n\n山脊在云雾中若隐若现。`).join('\n\n');
 await fs.writeFile(file, contents);
-const firstDraft = path.join(root, '甲稿.md');
-const secondDraft = path.join(root, '乙稿.md');
-const treeDrafts = ['文件树宽窗.md', '文件树窄窗.md'].map(name => path.join(root, name));
+const firstDraft = path.join(corpus, '甲稿.md');
+const secondDraft = path.join(corpus, '乙稿.md');
+const treeDrafts = ['文件树宽窗.md', '文件树窄窗.md'].map(name => path.join(corpus, name));
 const treeDraftSource = '# 文件树打开验收\n\n原有正文。';
 await fs.writeFile(firstDraft, '# 甲稿\n');
 await fs.writeFile(secondDraft, '# 乙稿\n');
@@ -33,10 +36,54 @@ try {
     const status = await page.locator('.statusbar').boundingBox();
     assert.ok(editor.y + editor.height <= status.y + 1, '状态条不得覆盖可点击的编辑区域');
   };
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1000, 650));
   await page.waitForFunction(() => document.querySelector('#location')?.textContent === '山间手记.md');
   assert.equal(await page.evaluate(async () => (await window.desktop.settings()).value.theme), 'system');
   await page.waitForFunction(() => document.querySelector('.cm-content img[alt="正文配图"]')?.naturalWidth === 256);
+  for (const [width, height] of [[1240,840], [720,480], [1000,650]]) {
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width,height]);
+    await page.waitForFunction(([w,h]) => innerWidth === w && innerHeight === h, [width,height]);
+    const bounds = await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const name = rect('#location');
+      return {
+        offset: name.left + name.width / 2 - innerWidth / 2,
+        heading: rect('#write .md-widget h1').width,
+        left: rect('.main-pane').left, right: rect('.main-pane').right,
+        overflow: document.querySelector('.topbar').scrollWidth - innerWidth
+      };
+    });
+    assert.ok(Math.abs(bounds.offset) <= 1, `${width}px 窗口的文件名应居中`);
+    assert.equal(bounds.left, 0);
+    assert.equal(bounds.right, width);
+    assert.equal(bounds.overflow, 0);
+    assert.equal(bounds.heading, Math.min(width, 860) - 60);
+    await checkStatusBounds();
+  }
+  console.log('PASS 简洁写作宽窄窗口的标题居中、正文宽度和状态栏边界');
+  // Compare the text itself and the next block, not just the declared line height.
+  const headingGeometry = locator => locator.evaluate(async heading => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const text = [...heading.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.length);
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const block = heading.closest('.md-widget, .cm-line');
+    return {
+      height: heading.getBoundingClientRect().height,
+      textTop: range.getBoundingClientRect().top,
+      nextTop: block.nextElementSibling.getBoundingClientRect().top
+    };
+  });
+  for (const level of [1, 2]) {
+    const rendered = page.locator(`#write .md-widget h${level}`).first();
+    const before = await headingGeometry(rendered);
+    await rendered.click({ position: { x: 42, y: 16 } });
+    const live = page.locator(`#write .cm-line.cm-heading-${level}`);
+    assert.deepEqual(await headingGeometry(live), before, `点击 H${level} 不应改变标题或下方内容的位置`);
+  }
+  console.log('PASS 一、二级标题编辑前后高度、文字位置和后续内容位置一致');
   await page.locator('.topbar [data-command="source"]').click();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
   await page.keyboard.insertText('\n\n落笔，收稿。');

@@ -55,6 +55,7 @@ summary[data-tree-path]:hover { background: var(--color-hover); }
 .search-hit:hover, .search-hit:focus-visible { background: var(--color-hover); }
 .search-line { flex: 0 0 auto; min-width: 1.5em; text-align: right; color: var(--color-muted); }
 .search-text { overflow: hidden; text-overflow: ellipsis; white-space: pre; font-family: var(--font-code); }
+.search-hit .search-caret { border-left: 2px solid var(--color-action-text); }
 .search-hit mark { background: var(--color-highlight); color: inherit; border-radius: 2px; }
 /* Live preview of the formula / diagram block being edited. Read-only, below the
    closing marker, outside the text→source map. */
@@ -112,7 +113,7 @@ summary[data-tree-path]:hover { background: var(--color-hover); }
 .cm-line.cm-lv-h4 { font-family: var(--font-display); font-size: 1.25em; }
 .cm-line.cm-lv-h5, .cm-line.cm-lv-h6 { font-family: var(--font-display); font-size: 1em; }
 .cm-line.cm-lv-h4, .cm-line.cm-lv-h5, .cm-line.cm-lv-h6 { font-weight: 700; }
-.cm-line.cm-lv-h6 { color: var(--color-muted); }
+:where(:root:not([data-custom-theme])) .cm-line.cm-lv-h6 { color: var(--color-muted); }
 .cm-line.cm-lv-quote { color: var(--color-muted); min-height: 1.6em; }
 .cm-line.cm-lv-list { padding-left: .15em !important; }
 .cm-line.cm-lv-list:not(.cm-lv-quote):not(.cm-lv-hr):has(> .cm-prefix-bullet),
@@ -167,7 +168,8 @@ summary[data-tree-path]:hover { background: var(--color-hover); }
 .prose h3 { font-size: 1.5em; margin: 1em 0 .8em; }
 .prose h4 { font-size: 1.25em; margin: 1em 0 .8em; }
 .prose h5 { font-size: 1em; margin: 1em 0 .8em; }
-.prose h6 { font-size: 1em; margin: 1em 0 .8em; color: var(--color-muted); }
+.prose h6 { font-size: 1em; margin: 1em 0 .8em; }
+:where(:root:not([data-custom-theme])) .prose h6 { color: var(--color-muted); }
 .prose p, .prose blockquote, .prose ul, .prose ol, .prose dl, .prose table { margin: .8em 0; }
 .prose a { color: var(--color-action-text); text-decoration: none; }
 .prose a:hover { text-decoration: underline; text-underline-offset: 2px; }

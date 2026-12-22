@@ -36,26 +36,26 @@ const nativeNew = app => app.evaluate(({ BrowserWindow, Menu }) => {
 try {
   await withWelcome('first-write', async page => {
     const first = page.locator('[data-command="welcome-new"]');
-    const primary = await background(first);
-    assert.notEqual(await background(page.locator('.export-button')), primary, '首次使用时只有写第一篇采用主按钮底色');
+    const transparent = 'rgba(0, 0, 0, 0)';
+    assert.equal(await background(first), transparent, '简洁写作的欢迎操作不使用大色块');
     const editor = page.locator('#editor-host');
     const top = (await editor.boundingBox()).y;
-    const outline = page.locator('#desk-outline');
-    await outline.waitFor();
-    await page.locator('.cm-scroller').first().evaluate(el => el.scrollTo(0, el.scrollHeight));
-    await outline.locator('button:last-child[aria-current]').waitFor();
-    await outline.locator('button').nth(1).click();
-    assert.equal(await outline.locator('button').nth(1).getAttribute('aria-current'), 'location');
     const library = page.locator('.topbar [data-command="sidebar"]');
+    const outline = page.locator('#side-content .outline-item');
+    assert.equal(await page.locator('#desk-outline').isVisible(), false);
+    assert.equal((await editor.boundingBox()).x, 0);
     await library.click();
-    await page.locator('#side-content .outline-item').first().waitFor();
-    assert.equal(await outline.isVisible(), false, '文稿库打开后只保留一份目录');
-    assert.equal((await editor.boundingBox()).y, top, '打开文稿库不应把写作区向下推');
+    await outline.first().waitFor();
+    assert.equal((await editor.boundingBox()).y, top, '展开目录时正文高度保持不变');
+    await page.locator('.cm-scroller').first().evaluate(el => el.scrollTo(0, el.scrollHeight));
+    await page.locator('#side-content .outline-item:last-of-type[aria-current]').waitFor();
+    await outline.nth(1).click();
+    assert.equal(await outline.nth(1).getAttribute('aria-current'), 'location');
     await library.click();
     await first.click();
     await page.waitForFunction(() => document.querySelector('#location').textContent === '未命名.md');
     assert.deepEqual(await tabNames(page), ['未命名.md']);
-    assert.equal(await background(page.locator('.export-button')), primary);
+    assert.equal(await background(page.locator('.export-button')), transparent);
 
     const typeDraft = async paragraph => {
       await page.keyboard.insertText('# 溪边笔记\n\n' + paragraph);

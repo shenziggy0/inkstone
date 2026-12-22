@@ -36,18 +36,21 @@ const filters = [{ name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'tx
 // window buttons, so the application's own topbar is the only title bar.
 // macOS keeps `hiddenInset` with the traffic lights inside that topbar.
 const MAC = process.platform === 'darwin';
-const TITLE_BAR_HEIGHT = 64;
+const TITLE_BAR_HEIGHT = { typora: 38, workbench: 64 };
+const barHeight = mode => mode === 'workbench' ? TITLE_BAR_HEIGHT.workbench : TITLE_BAR_HEIGHT.typora;
+const trafficLights = mode => ({ x: 18, y: (barHeight(mode) - 14) / 2 });
 // One platform-dependent name for the deleted-files location, used by menus,
 // the command palette, the confirmation dialog and the notifications.
 const TRASH_NAME = MAC ? '废纸篓' : '回收站';
 /** Match the renderer's chrome while the native window controls are visible. */
-const chromeTheme = () => preferences.theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : preferences.theme;
-const chromeColor = () => ({ dark: '#12161f', sepia: '#f1ece2' })[chromeTheme()] || '#f1f3f9';
-const titleBarOverlay = () => ({
-  color: chromeColor(),
-  symbolColor: chromeTheme() === 'dark' ? '#edf2fa' : '#182338',
-  height: TITLE_BAR_HEIGHT
-});
+function titleBarOverlay({ uiMode, theme }) {
+  const dark = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors);
+  const writing = uiMode !== 'workbench';
+  const color = writing
+    ? (dark ? '#303030' : theme === 'sepia' ? '#fbf6eb' : '#ffffff')
+    : (dark ? '#12161f' : theme === 'sepia' ? '#f1ece2' : '#f1f3f9');
+  return { color, symbolColor: dark ? '#edf2fa' : '#182338', height: barHeight(uiMode) };
+}
 // Reserved width of the native window buttons (minimise / maximise / close) so
 // the renderer never puts its own controls underneath the overlay. The buttons
 // are three 46 DIP captions; Electron window bounds are in DIPs too, so this
@@ -62,15 +65,18 @@ pendingFiles.push(...parseDocumentPaths(process.argv, process.cwd()));
 // handlers automatically operate on the window that called them.
 const contextStorage = new AsyncLocalStorage();
 const contexts = new Map();
-function updateWindowMaterials() {
-  const overlay = titleBarOverlay();
-  for (const { win } of contexts.values()) {
-    if (!win || win.isDestroyed()) continue;
-    win.setBackgroundColor(overlay.color);
-    if (!MAC) win.setTitleBarOverlay(overlay);
-  }
+// Preferences are shared on disk, but each open renderer owns its current layout.
+function updateWindowMaterials(context) {
+  const { win } = context;
+  if (!win || win.isDestroyed()) return;
+  const overlay = titleBarOverlay(context);
+  win.setBackgroundColor(overlay.color);
+  if (MAC) win.setWindowButtonPosition(trafficLights(context.uiMode));
+  else win.setTitleBarOverlay(overlay);
 }
-nativeTheme.on('updated', () => { if (preferences.theme === 'system') updateWindowMaterials(); });
+nativeTheme.on('updated', () => {
+  for (const context of contexts.values()) if (context.theme === 'system') updateWindowMaterials(context);
+});
 let primary = null, windowCounter = 0;
 const active = () => contextStorage.getStore() || primary || { win: null, store: null, root: null };
 Object.defineProperty(globalThis, 'win', { configurable: true, get: () => active().win });
@@ -410,7 +416,7 @@ function createWindow() {
     ? path.join(userData, 'recovery')
     : path.join(userData, 'recovery', `window-${index}`);
   const context = {
-    win: null,
+    win: null, uiMode: preferences.uiMode, theme: preferences.theme,
     // History is keyed by the document's real path and shared by all windows;
     // the legacy root keeps old per-window history folders readable. The
     // unsaved-asset root is shared too, so a recovered draft can take over the
@@ -431,10 +437,10 @@ function createWindow() {
   const restored = visibleBounds(preferences.windowBounds) || {};
   const window = new BrowserWindow({
     width: 1240, height: 840, ...restored, minWidth: 720, minHeight: 480, title: 'Inkstone',
-    backgroundColor: chromeColor(),
+    backgroundColor: titleBarOverlay(context).color,
     ...(frameless
-      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 25 } }
-      : { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay(), autoHideMenuBar: true }),
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: trafficLights(context.uiMode) }
+      : { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay(context), autoHideMenuBar: true }),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true }
   });
   context.win = window;
@@ -665,7 +671,7 @@ function showAppMenu(point) {
   menu.popup({
     window: target,
     x: Math.max(0, Math.round(Number(point?.x) || 0)),
-    y: Math.max(0, Math.round(Number(point?.y) || TITLE_BAR_HEIGHT))
+    y: Math.max(0, Math.round(Number(point?.y) || barHeight(active().uiMode)))
   });
   return true;
 }
@@ -1136,7 +1142,7 @@ function registerHandlers() {
       // The renderer sizes the topbar and keeps its controls clear of the
       // native window buttons (Windows / Linux overlay) or the traffic lights.
       titleBar: {
-        overlay: !MAC, height: TITLE_BAR_HEIGHT, controlsWidth: windowControlsWidth(), trashName: TRASH_NAME
+        overlay: !MAC, heights: TITLE_BAR_HEIGHT, zoom: win.webContents.getZoomFactor(), controlsWidth: windowControlsWidth(), trashName: TRASH_NAME
       }
     };
   });
@@ -1476,7 +1482,12 @@ function registerHandlers() {
       }
       preferences[key] = value;
     }
-    if (patch.theme) updateWindowMaterials();
+    if (patch.theme || patch.uiMode) {
+      const context = active();
+      if (patch.uiMode) context.uiMode = preferences.uiMode;
+      if (patch.theme) context.theme = preferences.theme;
+      updateWindowMaterials(context);
+    }
     await persistSettings();
     return preferences;
   });
@@ -1594,6 +1605,7 @@ function registerHandlers() {
     win.webContents.setZoomLevel(level);
     preferences.zoomLevel = level;
     await persistSettings();
+    return win.webContents.getZoomFactor();
   });
   handle('fullscreen', () => { win.setFullScreen(!win.isFullScreen()); });
   handle('reopenClosed', async () => {

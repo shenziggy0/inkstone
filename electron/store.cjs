@@ -145,14 +145,17 @@ class DocumentStore {
       await missingAsNull(fs.unlink(file));
       return;
     }
-    await atomicWrite(file, JSON.stringify({
+    await atomicWrite(file, this.recoverySnapshot(doc));
+  }
+  recoverySnapshot(doc) {
+    return JSON.stringify({
       ...this.public(doc), schemaVersion: 2, sourcePath: doc.sourcePath,
       draftView: doc.draftView, draftTitle: doc.suggestedName,
       writingNotes: doc.writingNotes?.length ? doc.writingNotes : undefined,
       writingNoteTransfers: doc.writingNoteTransfers?.length ? doc.writingNoteTransfers : undefined,
       recoveryNoteAnchors: doc.recoveryNoteAnchors?.length ? doc.recoveryNoteAnchors : undefined,
       recovered: doc.recovered, updatedAt: new Date().toISOString()
-    }));
+    });
   }
   writingNotesFile(key) {
     if (typeof key !== 'string' || !writingNotesKey.test(key)) throw new Error('留言文件编号无效。');
@@ -261,12 +264,22 @@ class DocumentStore {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const label = Buffer.byteLength(doc.name) <= 190 ? doc.name : 'draft.md';
     const file = path.join(directory, `${stamp}-${crypto.randomUUID()}-${label}`);
+    // UTF-8 cannot represent an isolated surrogate. JSON.stringify escapes
+    // it losslessly, and the archive survives later edits or tab closure.
+    if (!doc.content.isWellFormed()) {
+      const archive = file + '.json';
+      await atomicWrite(archive, this.recoverySnapshot(doc));
+      return archive;
+    }
     await atomicWrite(file, doc.content);
     return file;
   }
   async save(id, target, { migrateAssets = false, moveSource } = {}) {
     return this.serial(id, async () => {
       const doc = this.get(id);
+      // UTF-8 encoding replaces lone surrogates with U+FFFD. The JSON recovery
+      // copy preserves them, so leave it and the last good file intact.
+      if (!doc.content.isWellFormed()) throw new Error('文稿中有字符不完整，未写入文件。请撤销最近的编辑或重新输入该字符后再保存。');
       const requestedFile = target || doc.path;
       if (!requestedFile) throw new Error('请先选择保存位置。');
       // /tmp and /private/tmp (and user-created symlinks) can name the same file.
@@ -433,9 +446,13 @@ class DocumentStore {
       if (!doc.path) throw new Error('文档尚未保存到文件。');
       const bytes = await fs.readFile(doc.path);
       const content = decodeText(bytes);
-      const discarded = doc.dirty && doc.content !== content ? await this.discard(doc) : null;
+      const changed = doc.dirty && doc.content !== content;
+      const keepRecovery = changed && !doc.content.isWellFormed();
+      if (keepRecovery && !this.recoveryDirectory) throw new Error('无法保留字符不完整的本地修改，已停止重新加载。');
+      const discarded = changed ? await this.discard(doc) : null;
       Object.assign(doc, { content, savedContent: content, version: digest(bytes), dirty: false });
-      await this.recover(doc);
+      // An invalid draft must remain recoverable if the app exits during reload.
+      if (!keepRecovery) await this.recover(doc);
       return { ...this.public(doc), discarded };
     });
   }

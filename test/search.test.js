@@ -187,3 +187,12 @@ test('folder search can find a pathless draft without an open folder', async () 
   assert.equal(result.files[0].matches[0].column, 2);
   assert.equal((await searchFolder(null, '望远镜')).total, 0);
 });
+
+test('零宽正则按码点前进，行首缩进、表情和行尾的选区宽度为零', () => {
+  const matches = pattern => searchText(' 😀甲', buildMatcher(pattern, { regex: true }))[0];
+  assert.deepEqual(matches('(?=.)|$').ranges, [[0, 0], [1, 1], [3, 3], [4, 4]]);
+  assert.deepEqual(matches('(?=😀)').ranges, [[0, 0]]);
+  assert.deepEqual(matches('😀').ranges, [[0, 2]]);
+  assert.deepEqual(matches('.$').ranges, [[2, 3]]);
+  assert.deepEqual(searchText('', buildMatcher('^$', { regex: true }))[0].ranges, [[0, 0]]);
+});

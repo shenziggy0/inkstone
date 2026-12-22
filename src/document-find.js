@@ -1,6 +1,41 @@
+import { EditorState, Transaction } from '@codemirror/state';
 import { runScopeHandlers } from '@codemirror/view';
-import { SearchQuery, getSearchQuery, setSearchQuery, findNext, findPrevious,
+import { search, getSearchQuery, setSearchQuery, findNext, findPrevious,
   replaceNext, replaceAll, selectMatches, closeSearchPanel } from '@codemirror/search';
+
+import { DocumentSearchQuery } from './document-query.js';
+export { DocumentSearchQuery };
+
+// CodeMirror uses nextMatch both to navigate and to decide which match to
+// replace. With an empty selection navigation already skipped the current
+// insertion point, so the command only selects the next hit. Include the
+// insertion in that same transaction, mapping its selection and scroll effect.
+function replaceAtEmptyHit(tr) {
+  if (tr.annotation(Transaction.userEvent) !== 'input.replace' || tr.docChanged) return tr;
+  const state = tr.startState;
+  const selection = state.selection.main;
+  const spec = getSearchQuery(state);
+  if (state.readOnly || !selection.empty || !(spec instanceof DocumentSearchQuery) || !spec.regexp) return tr;
+  const pos = selection.from;
+  const hit = spec.getCursor(state, pos).next().value;
+  if (!hit || hit.from !== pos || hit.to !== pos) return tr;
+  const insert = spec.create().getReplacement(hit);
+  if (!insert) return tr;
+  return [tr, { changes: { from: pos, insert }, sequential: true }];
+}
+
+// CodeMirror pre-fills the panel by dispatching a new base SearchQuery when
+// it opens with a selection. Normalize that effect in the same transaction,
+// before either the highlighter or a replacement command can use it.
+export const documentSearch = [
+  search({ top: true, createPanel: documentFindPanel }),
+  EditorState.transactionFilter.of(replaceAtEmptyHit),
+  EditorState.transactionExtender.of(transaction => {
+    const effect = transaction.effects.findLast(item => item.is(setSearchQuery));
+    if (!effect?.value.regexp || effect.value instanceof DocumentSearchQuery) return null;
+    return { effects: setSearchQuery.of(new DocumentSearchQuery(effect.value)) };
+  })
+];
 
 export function documentFindPanel(view) {
   const dom = document.createElement('div');
@@ -32,7 +67,7 @@ export function documentFindPanel(view) {
     if (event.target.matches('button')) actions[event.target.name](view);
   });
   dom.addEventListener('input', () => {
-    const query = new SearchQuery({ search: search.value, replace: replace.value, caseSensitive: matchCase.checked,
+    const query = new DocumentSearchQuery({ search: search.value, replace: replace.value, caseSensitive: matchCase.checked,
       regexp: regexp.checked, wholeWord: word.checked });
     if (!query.eq(getSearchQuery(view.state))) view.dispatch({ effects: setSearchQuery.of(query) });
   });
