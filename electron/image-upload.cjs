@@ -26,6 +26,10 @@ function uploadInvocation(config, file, platform = process.platform) {
   if (uploader === 'none') throw new Error('请先在偏好设置中选择图片上传服务。');
   if (uploader === 'picgo' || uploader === 'piclist') {
     const executable = String(config.picgoPath || '').trim() || (uploader === 'picgo' ? 'picgo' : 'piclist');
+    if (platform === 'win32' && !/\.(?:exe|com)$/i.test(executable)) {
+      const line = `${shellQuote(executable, 'win32')} upload ${shellQuote(file, 'win32')}`;
+      return { command: 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true };
+    }
     return { command: executable, args: ['upload', file] };
   }
   if (uploader === 'custom') {
@@ -33,17 +37,19 @@ function uploadInvocation(config, file, platform = process.platform) {
     if (!template) throw new Error('请先在偏好设置中填写自定义上传命令。');
     const quoted = shellQuote(file, platform);
     const line = /\{file\}/.test(template) ? template.replaceAll('{file}', quoted) : `${template} ${quoted}`;
-    if (platform === 'win32') return { command: 'cmd.exe', args: ['/d', '/s', '/c', line] };
+    if (platform === 'win32') return { command: 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true };
     return { command: '/bin/sh', args: ['-c', line] };
   }
   throw new Error('不支持的图片上传服务。');
 }
 
 async function uploadImageFile(config, file, { timeout = 60000, runCommand = run } = {}) {
-  const { command, args } = uploadInvocation(config, file);
+  const { command, args, windowsVerbatimArguments } = uploadInvocation(config, file);
   let stdout, stderr;
   try {
-    ({ stdout, stderr } = await runCommand(command, args, { timeout, maxBuffer: 4 * 1024 * 1024 }));
+    const options = { timeout, maxBuffer: 4 * 1024 * 1024 };
+    if (windowsVerbatimArguments === true) options.windowsVerbatimArguments = true;
+    ({ stdout, stderr } = await runCommand(command, args, options));
   } catch (error) {
     const detail = String(error?.stderr || error?.message || '').trim().slice(0, 400);
     throw new Error(`图片上传失败：${detail || '上传命令未能完成'}`);
