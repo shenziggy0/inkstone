@@ -2,6 +2,30 @@
 
 本项目的 notable 变更按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 记录，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2026-12-28
+
+### 新增
+
+- 补全 Typora 1.14.18 菜单与系统集成：文件信息、在文件树中显示、从磁盘重新加载、以指定编码重新打开、全部保存、关闭全部、创建副本、移动到…、独立页面设置面板与打印样式、替换/拼写和语法/空白与换行子菜单、代码工具自动缩进、按块插入段落前后、脚注自动编号并补全定义、网络图片插入与缩放、重新加载所有图片、字数统计与大纲浮窗、显示标签栏/编辑器工具栏开关、帮助主题内置文档、复制图片内容、标签移到新窗口与合并所有窗口；文件关联扩展为 13 种 Markdown 扩展及 `txt/text`。
+- 新增独立导出配置管理（新建/编辑/复制/删除，支持目标格式、主题、PDF 选项、HTML 头尾追加、Pandoc 额外参数、自定义命令与导出后动作）及 Export with Previous 重放；新增自定义快捷键面板（捕获、校验、冲突阻止、恢复默认并同步原生菜单）、一体化/经典窗口样式、最近打开固定文件夹置顶与取消固定。
+- 补齐公式与英文界面：智能引号支持五种样式（含 CJK 直角引号），physics 宏扩展至 43 个常用宏（含 `\qty`、`\pdv`、`\pmqty`、`\mel` 等）并支持 ` ```math ` 块；英文词典覆盖菜单、偏好、对话框、浮窗、状态栏与主要通知，中英文可逆切换。
+- 新增 `test/pandoc-export.desktop.mjs`：通过真实 Pandoc 导出并回读 `docx`、`odt`、`epub`、`tex`、`rst`、`rtf`、`mediawiki`、`textile`、`opml` 九种格式，同时验证导出配置 `extraArgs` 透传与 `export-with-previous` 复现。
+- 新增 6 套原创自绘的同风格内置主题（Github、Gothic、Newsprint、Night、Pixyll、Whitey，使用系统字体栈、不含任何第三方闭源主题或字体文件），新增「主题」菜单、偏好主题列表与深色模式独立主题。
+- 偏好设置按 Typora 七页重排（外观、文件、编辑器、图片、Markdown、导出、通用），补齐全部 1.14.18 偏好分组与对应存储校验；Markdown 扩展语法（自动链接、内联公式、上下标、高亮、警示块、图表、单行换行）与渲染时智能标点可即时开关并刷新全部文稿。
+- 视图新增只读模式、保持窗口在最前端、状态栏开关；编辑、段落、格式菜单补齐行尾切换、数学工具刷新、表格 13 项命令、警告框、任务状态、链接引用、脚注、水平线、YAML Front Matter、内联公式/高亮/上下标/注释、链接操作与代码块内容复制。
+- 导出菜单新增「导出为」13 种格式：补充 RTF、MediaWiki、Textile、OPML（Pandoc）、使用上一次设置导出、导出并覆盖上一次的文件、导出设置、页面设置与打印。
+
+- 偏好继续接入实际行为：保存时补文末换行与新文档默认换行（CRLF/LF）、图片插入策略（无操作 / 当前目录 / `assets` / `<文稿名>.assets` / 自定义、相对路径 / `./` / URL 转义）、代码块行号、文件树隐藏文件与 Markdown 过滤、启动/退出行为、最近记录开关、Pandoc 路径、默认导出目录与导出后动作、自动配对与 Emoji 补全开关、无选区复制整行。
+- 补齐待补偏好 1-17：`imageQuality` 控制粘贴转 WebP 质量；`showEditorToolbar` 为简洁写作提供排版工具栏开关；`alwaysShowWordCount` 默认显示、关闭后悬停显示；`saveWithoutAsking` 切换文稿时自动保存已命名脏文稿；`defaultExtension` 影响未命名标题、建议名与保存过滤器；`autoPairMarkdown` 自动配对 Markdown 符号并包裹选区；`codeShiftTabIndent` 在代码块内按 JS/Python 层级重排缩进；智能标点覆盖粘贴与组合提交；`dropBehavior` 支持拖入文件/文件夹的打开、插链接与导入；图片自动上传（`imageInsertAction=upload`、YAML `typora-copy-images-to`/`typora-image-uploader`、本地/在线作用域）；文件树自定义 glob 规则与即时刷新；`mathLegacyInline` 旧版行内公式；`remapPunctuation` Unicode 标点解析映射；`mathPhysics` 扩展至 43 个常用宏；`showSourceOnFocus` 聚焦简单块显示源码；`prettyIndentation` 对齐列表/引用前缀；`language` 支持中英文即时切换（原生菜单与界面 chrome）。
+- 格式 → 「图像」子菜单与图片右键菜单新增：插入本地图片（多选）、上传图片、上传所有本地图片、打开图片位置、转换图片语法、删除图片文件、复制图片到…、重命名 / 移动图片到…、复制/移动所有图片到…并重写引用、重新加载所有图片。
+- 图片上传支持 PicGo、PicList 与自定义命令（`{file}` 占位），从上传器输出读取最后一个 http(s) 地址并批量改写文内引用；偏好面板新增自定义上传命令输入。
+- 公式偏好生效：`$` 与 `\(…\)`/`\[…\]` 分隔符可分别开关、` ```math ` 代码块公式、常用 physics 宏子集；`visibleBreak` 在编辑态显示 `<br/>` 标记；`smartPunctuation=input` 支持输入时弯引号与 `--`/`---` 破折号；`indentSize`、`fontSizeMode`、`typewriterCenter`、`defaultExtension`、`launchFolder`（启动打开指定目录）、`copyMarkdownByDefault` 接入实际行为。
+
+### 修复
+
+- 修复 390px 移动端视口下偏好设置弹窗宽度被桌面宽度规则覆盖为 358px 的 CSS 回归；偏好设置、导出配置、自定义快捷键弹窗在窄屏下统一铺满底部抽屉（`width: 100%; max-width: none`），导出配置与快捷键布局单列自适应不溢出。
+- 修复「写作台」与「删除词」共用 `CmdOrCtrl+Shift+D` 导致菜单快捷键重复的问题：删除词对齐 Typora 的 `CmdOrCtrl+Shift+D`，写作台改为 `CmdOrCtrl+Shift+Y`。
+
 ## [1.1.0] - 2026-12-22
 
 ### 改进
