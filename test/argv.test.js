@@ -33,11 +33,23 @@ test('relative paths resolve against the caller working directory', () => {
 test('only Markdown and text documents are accepted, once each', () => {
   const working = path.resolve('/workspace');
   const absolute = path.resolve('/docs/README.MDOWN');
+  const extra = ['draft.qmd', 'report.rmd', 'notes.mdx', 'api.apib', 'plain.text'];
   const result = parseDocumentPaths([
     'inkstone',
-    'a.md', 'a.md', absolute, 'image.png', 'script.js', '-p', '', 'b.txt', 'c.md.bak'
+    'a.md', 'a.md', absolute, 'image.png', 'script.js', '-p', '', 'b.txt', 'c.md.bak', ...extra
   ], working);
-  assert.deepEqual(result, [path.resolve(working, 'a.md'), absolute, path.resolve(working, 'b.txt')]);
+  assert.deepEqual(result, [
+    path.resolve(working, 'a.md'), absolute, path.resolve(working, 'b.txt'),
+    ...extra.map(name => path.resolve(working, name))
+  ]);
+});
+
+test('all 13 Markdown extensions are accepted on the command line', () => {
+  const working = path.resolve('/workspace');
+  const markdown = ['md', 'markdown', 'mmd', 'mdown', 'mkd', 'mdwn', 'mdtxt', 'mdtext', 'rmarkdown', 'rmd', 'apib', 'qmd', 'mdx'];
+  const result = parseDocumentPaths(['inkstone', ...markdown.map(ext => `doc.${ext}`)], working);
+  assert.equal(result.length, markdown.length);
+  for (const ext of markdown) assert.ok(result.includes(path.resolve(working, `doc.${ext}`)), `.${ext} 应被识别`);
 });
 
 test('malformed input yields no documents', () => {

@@ -38,7 +38,7 @@
 
 | 想做的事 | 操作 |
 | --- | --- |
-| 继续昨天的稿子 | 打开「文件 → 写作台」，或按 ⌘⇧D / Ctrl+Shift+D。可以看最近文稿、收藏、草稿箱和未完成的续写提示。 |
+| 继续昨天的稿子 | 打开「文件 → 写作台」，或按 ⌘⇧Y / Ctrl+Shift+Y。可以看最近文稿、收藏、草稿箱和未完成的续写提示。 |
 | 管理多篇稿件 | 右键标签可固定、左右移动或关闭其他未固定标签。在同一组里可直接拖动排序。 |
 | 快速插入内容 | 在空行输入 `/`，可用中文或 `/todo`、`/table` 等关键词筛选。方向键选择，回车插入。 |
 | 引用另一篇文稿 | 先把文件存到同一个工作目录。输入 `[[` 选择文稿，或输入 `[[文稿名#` 选择标题。补全后写入普通 Markdown 链接。 |
@@ -138,6 +138,7 @@ npm run build
 | 命令 | 用途 |
 | --- | --- |
 | `node test/desktop.mjs` | Playwright 驱动真实 Electron 的桌面端回归测试 |
+| `node test/typora-parity.desktop.mjs` | Typora 1.14.18 对等专项：内置六套原创同风格主题、「主题」菜单、偏好分页/语法开关、只读、置顶、状态栏与导出格式菜单 |
 | `node test/desk.desktop.mjs` | 真实文稿、固定标签、章节、引用、草稿和重启恢复。可用 `INKSTONE_BINARY` 指定打包后的可执行文件 |
 | `node test/assistant.desktop.mjs` | 需自行启动本地模型，用 `INKSTONE_ASSISTANT_URL` 和 `INKSTONE_ASSISTANT_MODEL` 指定回环服务和模型 |
 | `node test/perf.mjs` | 排版态输入延迟基准 |

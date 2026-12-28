@@ -100,11 +100,32 @@
       {
         "ext": [
           "md",
-          "markdown"
+          "markdown",
+          "mmd",
+          "mdown",
+          "mkd",
+          "mdwn",
+          "mdtxt",
+          "mdtext",
+          "rmarkdown",
+          "rmd",
+          "apib",
+          "qmd",
+          "mdx"
         ],
         "name": "Markdown document",
         "description": "Markdown document",
         "mimeType": "text/markdown",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "txt",
+          "text"
+        ],
+        "name": "Plain Text document",
+        "description": "Plain Text document",
+        "mimeType": "text/plain",
         "role": "Editor"
       }
     ],

@@ -1,6 +1,5 @@
 const path = require('node:path');
-
-const DOCUMENT = /\.(md|markdown|mdown|txt)$/i;
+const { isSupportedDocument } = require('./file-types.cjs');
 
 /**
  * File paths named on the command line (Windows "open with" / cold start).
@@ -17,7 +16,7 @@ function parseDocumentPaths(argv, workingDirectory = process.cwd()) {
   // argv[0] is the executable (Electron or Inkstone.exe), never a document.
   for (const argument of argv.slice(1)) {
     if (typeof argument !== 'string' || !argument || argument.startsWith('-')) continue;
-    if (!DOCUMENT.test(argument)) continue;
+    if (!isSupportedDocument(argument)) continue;
     const resolved = path.resolve(workingDirectory || process.cwd(), argument);
     const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     if (seen.has(key)) continue;

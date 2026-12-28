@@ -5,6 +5,8 @@ const { constants } = require('node:fs');
 const { pathKey: writingNotesKey, storedNotes, storedTransfers, storedAnchorUpdates, mergeNotes, applyNoteChange } = require('./writing-notes.cjs');
 // Pure shared parser; also imported by the renderer (src/markdown.js).
 const frontMatter = require('./front-matter.mjs');
+const { compileFileFilter } = require('./glob.cjs');
+const { isMarkdownExtension, isSupportedDocument } = require('./file-types.cjs');
 
 const digest = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const inside = (root, candidate) => {
@@ -56,7 +58,15 @@ async function atomicWrite(file, content) {
     await handle.sync();
     await handle.close();
     handle = null;
-    await fs.rename(temporary, file);
+    try {
+      await fs.rename(temporary, file);
+    } catch (error) {
+      // A temporary file can live on another filesystem when a directory is
+      // bind-mounted or mapped across volumes; fall back to copy + unlink.
+      if (error.code !== 'EXDEV') throw error;
+      await fs.copyFile(temporary, file);
+      await fs.unlink(temporary);
+    }
   } finally {
     if (handle) await handle.close();
     await fs.unlink(temporary).catch(() => {});
@@ -98,7 +108,8 @@ class DocumentStore {
     const dirty = recovered || (typeof options.dirty === 'boolean' ? options.dirty : !!content);
     const doc = {
       id: crypto.randomUUID(), path: file, name, content, savedContent: dirty ? '' : content,
-      version: null, dirty, recovered, sourcePath: options.sourcePath || null
+      version: null, dirty, recovered, sourcePath: options.sourcePath || null,
+      encoding: options.encoding || 'UTF-8'
     };
     this.documents.set(doc.id, doc);
     return this.public(doc);
@@ -110,6 +121,7 @@ class DocumentStore {
   }
   public(doc) {
     const record = { id: doc.id, path: doc.path, name: doc.name, content: doc.content, dirty: doc.dirty };
+    if (doc.encoding) record.encoding = doc.encoding;
     if (doc.recovered) record.recovered = true;
     return record;
   }
@@ -338,7 +350,7 @@ class DocumentStore {
         Object.assign(doc, {
           path: file, name: path.basename(file), content: relocation.content,
           savedContent: relocation.content, version: digest(Buffer.from(relocation.content)),
-          dirty: false, recovered: false, sourcePath: null
+          dirty: false, recovered: false, sourcePath: null, encoding: 'UTF-8'
         });
         if (previousKey) this.addWritingNoteTransfer(doc, previousKey, false);
         if (moving) {
@@ -450,7 +462,7 @@ class DocumentStore {
       const keepRecovery = changed && !doc.content.isWellFormed();
       if (keepRecovery && !this.recoveryDirectory) throw new Error('无法保留字符不完整的本地修改，已停止重新加载。');
       const discarded = changed ? await this.discard(doc) : null;
-      Object.assign(doc, { content, savedContent: content, version: digest(bytes), dirty: false });
+      Object.assign(doc, { content, savedContent: content, version: digest(bytes), dirty: false, encoding: 'UTF-8' });
       // An invalid draft must remain recoverable if the app exits during reload.
       if (!keepRecovery) await this.recover(doc);
       return { ...this.public(doc), discarded };
@@ -799,19 +811,32 @@ async function syncAssets(content, previousPath, nextPath, options = {}) {
   return result;
 }
 
-async function listMarkdown(root, base = root, depth = 0, budget = { count: 0 }) {
+const markdownTreeFile = (name, filter) => filter === 'markdown'
+  ? isMarkdownExtension(name)
+  : isSupportedDocument(name);
+
+/**
+ * Scan a folder for the file tree. Options mirror Typora's Files → File Tree
+ * preferences: `showHidden` includes dot files/folders and `filter` is
+ * 'supported' (Markdown and plain text) or 'markdown'.
+ */
+async function listMarkdown(root, options = {}, base = root, depth = 0, budget = { count: 0 }) {
   if (depth > 12 || budget.count >= 5000) return [];
+  const showHidden = options?.showHidden === true;
+  const filter = options?.filter === 'markdown' ? 'markdown' : 'supported';
+  const custom = options?.filter === 'custom' ? compileFileFilter(options.patterns) : null;
   const entries = await fs.readdir(base, { withFileTypes: true });
   const result = [];
   for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
-    if (entry.name.startsWith('.') || ['node_modules', 'dist', 'target'].includes(entry.name) || entry.isSymbolicLink()) continue;
+    if (['node_modules', 'dist', 'target'].includes(entry.name) || entry.isSymbolicLink()) continue;
+    if (!showHidden && entry.name.startsWith('.')) continue;
     const full = path.join(base, entry.name);
     if (entry.isDirectory()) {
       // An empty folder is listed as well: the file tree creates folders, and a
       // folder that just disappeared from the tree could never be filled.
-      const children = await listMarkdown(root, full, depth + 1, budget).catch(() => []);
+      const children = await listMarkdown(root, options, full, depth + 1, budget).catch(() => []);
       result.push({ name: entry.name, path: full, children });
-    } else if (/\.(md|markdown|mdown|txt)$/i.test(entry.name)) {
+    } else if (custom ? custom(path.relative(root, full).split(path.sep).join('/')) : markdownTreeFile(entry.name, filter)) {
       result.push({ name: entry.name, path: full });
       if (++budget.count >= 5000) break;
     }

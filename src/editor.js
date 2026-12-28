@@ -1,9 +1,9 @@
-import { EditorState, StateEffect, StateField, Compartment, EditorSelection, Prec } from '@codemirror/state';
+import { EditorState, StateEffect, StateField, Compartment, EditorSelection, Prec, Transaction } from '@codemirror/state';
 import { EditorView, Decoration, WidgetType, ViewPlugin, keymap, drawSelection, highlightActiveLine, lineNumbers, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, invertedEffects, isolateHistory, undo, redo, selectLine, selectParentSyntax, indentMore, indentLess, cursorDocStart, cursorDocEnd, deleteLine, deleteGroupBackward } from '@codemirror/commands';
 import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
-import { HighlightStyle, syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput, syntaxTree } from '@codemirror/language';
+import { HighlightStyle, syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput, indentUnit, syntaxTree } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { closeBrackets, closeBracketsKeymap, autocompletion } from '@codemirror/autocomplete';
@@ -22,6 +22,9 @@ import { liveBlock, blockReveal, documentLines } from './live-preview.js';
 import { tableCellRanges, cellSourceRange, normalizeCellMarkdown, parseTables, rowPrefix } from './table.js';
 import { applyEol, createEolContext, editableLine, toLf } from './eol.js';
 import { containerEnter } from './container-enter.js';
+import { smartPunctuationEdit, smartPunctuationTransform, normalizeSmartQuotesStyle } from './smart-punctuation.js';
+import { markdownPairEdit } from './markdown-pair.js';
+import { reindentCodeLines } from './code-indent.js';
 
 // Folder search reports 1-based UTF-16 columns in the stored document.
 export function searchHitSelection(doc, line, column = 1, length = 0) {
@@ -1257,8 +1260,12 @@ function liveDecorations(state, id) {
     // The active block stays editable, but reads as typeset prose: syntax
     // characters are removed from the layout until the caret comes near them,
     // and the content itself receives real typography (bold, italic, code…).
+    // With Editor → "Display source for simple blocks on focus", paragraphs,
+    // headings, quotes and lists show their raw Markdown while active instead;
+    // complex blocks (tables, fences, formulas, HTML) keep the live rendering.
     if (active) {
-      decorateActiveRange(start, end, token.type, token.tag);
+      const sourceOnFocus = editorDefaults.showSourceOnFocus && /^(?:paragraph_open|heading_open|blockquote_open|bullet_list_open|ordered_list_open)$/.test(token.type);
+      if (!sourceOnFocus) decorateActiveRange(start, end, token.type, token.tag);
       continue;
     }
     const text = state.doc.sliceString(from, to, '\n');
@@ -1323,6 +1330,65 @@ function verticalBlockStep(view, forward) {
 }
 
 /** Tab / Shift+Tab walk table cells when the caret is on a GFM table row. */
+/**
+ * Markdown → "Use Shift+Tab to auto indent selected code". Only fenced/indented
+ * code is re-indented; with the preference off Shift+Tab keeps its normal
+ * outdent behaviour from indentWithTab.
+ */
+function codeShiftTab(view) {
+  if (!editorDefaults.codeShiftTabIndent) return false;
+  const { state } = view;
+  const selection = state.selection.main;
+  let code = null;
+  for (let node = syntaxTree(state).resolveInner(selection.from, 1); node; node = node.parent) {
+    if (/^(?:FencedCode|CodeBlock|IndentedCode)$/.test(node.name)) { code = node; break; }
+  }
+  if (!code) return false;
+  const firstLine = state.doc.lineAt(code.from);
+  const lastLine = state.doc.lineAt(Math.max(code.from, code.to - 1));
+  let contentFirst = firstLine.number;
+  let contentLast = lastLine.number;
+  let language = '';
+  if (code.name === 'FencedCode') {
+    contentFirst = firstLine.number + 1;
+    contentLast = lastLine.number - 1;
+    for (let child = code.firstChild; child; child = child.nextSibling) {
+      if (child.name === 'CodeInfo') { language = state.doc.sliceString(child.from, child.to).trim(); break; }
+    }
+  }
+  if (contentLast < contentFirst) return false;
+  const fromLine = state.doc.lineAt(selection.from).number;
+  const endLine = selection.to > selection.from && state.doc.lineAt(selection.to).from === selection.to
+    ? state.doc.lineAt(selection.to).number - 1 : state.doc.lineAt(selection.to).number;
+  const start = Math.max(contentFirst, fromLine);
+  const end = Math.min(contentLast, endLine);
+  if (end < start) return false;
+  const source = state.doc.sliceString(state.doc.line(contentFirst).from, state.doc.line(contentLast).to);
+  const next = reindentCodeLines(source, start - contentFirst, end - contentFirst + 1, {
+    language, indentSize: editorDefaults.indentSize
+  });
+  const replacement = next.slice(start - contentFirst, end - contentFirst + 1).join('\n');
+  const replaceFrom = state.doc.line(start).from;
+  const replaceTo = state.doc.line(end).to;
+  if (state.doc.sliceString(replaceFrom, replaceTo) === replacement) return true;
+  view.dispatch({ changes: { from: replaceFrom, to: replaceTo, insert: replacement }, userEvent: 'input.indent' });
+  return true;
+}
+
+/**
+ * Prefix produced by menu/shortcut-created quotes, lists and tasks. Mirrors
+ * Typora's getDefaultPrefixPattern: Edit → "Pretty indentation" widens the
+ * marker gap towards the configured indent size (capped at 4), while the
+ * non-pretty mode always uses a single space.
+ */
+export function listMarkerPrefix(kind, index = 1, { indentSize = editorDefaults.indentSize, pretty = editorDefaults.prettyIndentation } = {}) {
+  const indent = Math.max(2, Number(indentSize) || 2);
+  const cap = pretty ? 4 : 1;
+  if (kind === 'quote') return '>' + ' '.repeat(Math.min(indent - 1, cap));
+  if (kind === 'ordered') return `${index}.` + ' '.repeat(Math.max(1, Math.min(indent - 2, cap)));
+  return '-' + ' '.repeat(Math.max(1, Math.min(indent - 1, cap)));
+}
+
 function tableTab(view, backwards) {
   const head = view.state.selection.main.head;
   const line = view.state.doc.lineAt(head);
@@ -1446,9 +1512,66 @@ const CHINESE_PHRASES = {
   'Completions': '补全', 'Control character': '控制字符', 'Selection deleted': '已删除选区'
 };
 
+// Editing preferences that CodeMirror reads when a document is created.
+// main.js keeps them in step with the persisted preferences.
+const editorDefaults = {
+  lineEnding: 'lf', autoPairBrackets: true, autoPairMarkdown: false, emojiAutocomplete: true, indentSize: 2,
+  smartPunctuation: 'off', smartQuotes: false, smartDashes: false, smartQuotesStyle: 'curly', codeShiftTabIndent: false,
+  showSourceOnFocus: false, prettyIndentation: false
+};
+export function setEditorDefaults(next = {}) {
+  if (next.lineEnding === 'crlf' || next.lineEnding === 'lf') editorDefaults.lineEnding = next.lineEnding;
+  if (typeof next.autoPairBrackets === 'boolean') editorDefaults.autoPairBrackets = next.autoPairBrackets;
+  if (typeof next.autoPairMarkdown === 'boolean') editorDefaults.autoPairMarkdown = next.autoPairMarkdown;
+  if (typeof next.emojiAutocomplete === 'boolean') editorDefaults.emojiAutocomplete = next.emojiAutocomplete;
+  if (Number.isInteger(next.indentSize) && next.indentSize >= 1 && next.indentSize <= 8) editorDefaults.indentSize = next.indentSize;
+  if (['input', 'render', 'off'].includes(next.smartPunctuation)) editorDefaults.smartPunctuation = next.smartPunctuation;
+  if (typeof next.smartQuotes === 'boolean') editorDefaults.smartQuotes = next.smartQuotes;
+  if (typeof next.smartDashes === 'boolean') editorDefaults.smartDashes = next.smartDashes;
+  if (typeof next.smartQuotesStyle === 'string') editorDefaults.smartQuotesStyle = normalizeSmartQuotesStyle(next.smartQuotesStyle);
+  if (typeof next.codeShiftTabIndent === 'boolean') editorDefaults.codeShiftTabIndent = next.codeShiftTabIndent;
+  if (typeof next.showSourceOnFocus === 'boolean') editorDefaults.showSourceOnFocus = next.showSourceOnFocus;
+  if (typeof next.prettyIndentation === 'boolean') editorDefaults.prettyIndentation = next.prettyIndentation;
+  return { ...editorDefaults };
+}
+
+const PAIR_BLOCK_NODES = /^(?:FencedCode|CodeBlock|IndentedCode|InlineCode|HTMLBlock|HTMLTag|CommentBlock|ProcessingInstructionBlock|Comment)$/;
+const insidePairedCode = (state, pos) => {
+  for (let node = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (PAIR_BLOCK_NODES.test(node.name)) return true;
+  }
+  return false;
+};
+// Typora → Editor → Auto Pair → "Auto pair common Markdown syntax".
+const markdownAutoPair = EditorView.inputHandler.of((view, from, to, text) => {
+  if (!editorDefaults.autoPairMarkdown) return false;
+  const edit = markdownPairEdit({ text: view.state.doc.toString(), from, to, token: text, blocked: insidePairedCode(view.state, from) });
+  if (!edit) return false;
+  if (edit.skip) {
+    view.dispatch({ selection: { anchor: edit.anchor, head: edit.head }, userEvent: 'input.type' });
+    return true;
+  }
+  view.dispatch({
+    changes: { from, to, insert: edit.insert },
+    selection: { anchor: edit.anchor, head: edit.head },
+    userEvent: 'input.type',
+    scrollIntoView: true
+  });
+  return true;
+});
+const pairConfiguration = () => {
+  const extensions = [];
+  if (editorDefaults.autoPairMarkdown) extensions.push(markdownAutoPair);
+  if (editorDefaults.autoPairBrackets) extensions.push(closeBrackets());
+  return extensions;
+};
+
 export function createEditor(parent, doc, onChange, onSelection, onCommand, onImage, onNavigate, references) {
   const gutter = new Compartment();
   const spelling = new Compartment();
+  const readOnly = new Compartment();
+  const autoPair = new Compartment();
+  const indentConfig = new Compartment();
   const preview = StateField.define({
     create: state => liveDecorations(state, doc.id),
     update: (value, tr) => {
@@ -1466,6 +1589,9 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     provide: field => EditorView.decorations.from(field)
   });
   const eol = createEolContext(doc.content);
+  // A brand-new blank document follows the Files/Markdown → default line ending
+  // preference; documents with content keep the endings found in the file.
+  if (!doc.path && !doc.sourcePath && !doc.content && editorDefaults.lineEnding === 'crlf') eol.eol = '\r\n';
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const dispatch = name => () => { onCommand(name); return true; };
   // `view` is only referenced when a key is pressed, after construction.
@@ -1477,7 +1603,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     extensions: [
       paragraphMoves(state => parsedFor(state.doc.toString(), doc.id).tokens),
       sectionRanges.of((state, line) => sectionRange(state.doc, parsedFor(state.doc.toString(), doc.id).tokens, line)),
-      modeField, layoutMarker, folds, preview, gutter.of([]), spelling.of(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'false', 'aria-label': 'Markdown 文档编辑器' })),
+      modeField, layoutMarker, folds, preview, gutter.of([]), readOnly.of([]), spelling.of(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'false', 'aria-label': 'Markdown 文档编辑器' })),
       // Windows binds redo to Mod-y in historyKeymap, so this is the only
       // Mod-Shift-z binding. It has to run ahead of the keymap: some
       // environments report Shift+Z as a lowercase "z", which makes the plain
@@ -1498,8 +1624,74 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       // Reordering a table keeps the document typeset, and its undo / redo has
       // to look the same instead of exposing the caret's block as Markdown.
       invertedEffects.of(tr => tr.effects.filter(effect => effect.is(reorderEffect))),
-      drawSelection(), highlightActiveLine(), highlightSelectionMatches(), bracketMatching(), closeBrackets(), indentOnInput(),
-      autocompletion({ override: [emojiCompletion, writingCompletion(onCommand, references)], activateOnTyping: true,
+      drawSelection(), highlightActiveLine(), highlightSelectionMatches(), bracketMatching(), autoPair.of(pairConfiguration()), indentOnInput(),
+      indentConfig.of([indentUnit.of(' '.repeat(editorDefaults.indentSize)), EditorState.tabSize.of(editorDefaults.indentSize)]),
+      EditorState.transactionFilter.of(tr => {
+        if (!tr.docChanged || editorDefaults.smartPunctuation !== 'input') return tr;
+        const userEvent = tr.annotation(Transaction.userEvent) || '';
+        if (!userEvent.startsWith('input')) return tr;
+        const punctuation = { quotes: editorDefaults.smartQuotes, dashes: editorDefaults.smartDashes, quotesStyle: editorDefaults.smartQuotesStyle };
+        if (!punctuation.quotes && !punctuation.dashes) return tr;
+        // Pasted text: convert ASCII punctuation once, with the preceding
+        // paragraph as the opening/closing context for quotes.
+        if (userEvent.startsWith('input.paste')) {
+          let pasted = null;
+          let count = 0;
+          tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+            count++;
+            const text = inserted.toString();
+            if (!pasted && text) {
+              const before = tr.startState.doc.sliceString(Math.max(0, fromA - 200), fromA);
+              pasted = { from: fromA, to: toA, text, converted: smartPunctuationTransform(text, punctuation, before) };
+            }
+          });
+          if (count !== 1 || !pasted || pasted.converted === pasted.text) return tr;
+          return {
+            changes: { from: pasted.from, to: pasted.to, insert: pasted.converted },
+            selection: { anchor: pasted.from + pasted.converted.length },
+            userEvent: 'input.paste',
+            scrollIntoView: true
+          };
+        }
+        let typing = null;
+        tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+          if (!typing && fromA === toA && inserted.length === 1) typing = { from: fromA, text: inserted.toString() };
+        });
+        if (!typing) return tr;
+        const before = tr.startState.doc.sliceString(Math.max(0, typing.from - 4), typing.from);
+        const edit = smartPunctuationEdit(before, typing.text, punctuation);
+        if (!edit) return tr;
+        return {
+          changes: { from: typing.from - edit.remove, to: typing.from + typing.text.length, insert: edit.insert },
+          selection: { anchor: typing.from - edit.remove + edit.insert.length }
+        };
+      }),
+      // Multi-character IME commits bypass the single-character filter above;
+      // after CodeMirror flushes the composition, convert the committed text.
+      EditorView.domEventHandlers({
+        compositionend(event, view) {
+          if (editorDefaults.smartPunctuation !== 'input') return;
+          if (!editorDefaults.smartQuotes && !editorDefaults.smartDashes) return;
+          const data = event.data || '';
+          if (!data) return;
+          setTimeout(() => {
+            if (!view.dom.isConnected || editorDefaults.smartPunctuation !== 'input') return;
+            const selection = view.state.selection.main;
+            if (!selection.empty || selection.head < data.length) return;
+            const head = selection.head;
+            if (view.state.doc.sliceString(head - data.length, head) !== data) return;
+            const context = view.state.doc.sliceString(Math.max(0, head - data.length - 200), head - data.length);
+            const converted = smartPunctuationTransform(data, { quotes: editorDefaults.smartQuotes, dashes: editorDefaults.smartDashes, quotesStyle: editorDefaults.smartQuotesStyle }, context);
+            if (converted === data) return;
+            view.dispatch({
+              changes: { from: head - data.length, to: head, insert: converted },
+              selection: { anchor: head - data.length + converted.length },
+              userEvent: 'input.type'
+            });
+          }, 0);
+        }
+      }),
+      autocompletion({ override: [context => editorDefaults.emojiAutocomplete ? emojiCompletion(context) : null, writingCompletion(onCommand, references)], activateOnTyping: true,
         activateOnTypingDelay: 85, interactionDelay: 0, icons: false, maxRenderedOptions: 30 }),
       // `codeLanguages` gives the fence the caret is in a real parser (loaded on
       // demand by @codemirror/language-data); the extra highlight style maps its
@@ -1521,7 +1713,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
         { key: 'ArrowDown', run: view => verticalBlockStep(view, true) },
         { key: 'ArrowUp', run: view => verticalBlockStep(view, false) },
         { key: 'Tab', run: view => tableTab(view, false) },
-        { key: 'Shift-Tab', run: view => tableTab(view, true) },
+        { key: 'Shift-Tab', run: view => tableTab(view, true) || codeShiftTab(view) },
         { key: 'Enter', run: paragraphEnter },
         { key: 'Enter', run: codeEnter },
         { key: 'Shift-Enter', run: softBreak },
@@ -1647,6 +1839,42 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       if (view.dom.isConnected) view.dispatch({ effects: refreshEffect.of(true) });
     },
     setSpellcheck(value) { view.dispatch({ effects: spelling.reconfigure(EditorView.contentAttributes.of({ id: 'write', spellcheck: String(value), 'aria-label': 'Markdown 文档编辑器' })) }); },
+    /** Spelling and Grammar → Check Document Now: focus the editor and turn
+     *  spellchecking on for this pass. */
+    checkSpelling() {
+      view.dispatch({ effects: spelling.reconfigure(EditorView.contentAttributes.of({ id: 'write', spellcheck: 'true', 'aria-label': 'Markdown 文档编辑器' })) });
+      view.focus();
+      return true;
+    },
+    /** Typora's View → Readonly Mode: source stays readable and copyable, edits are rejected. */
+    setReadOnly(value) {
+      view.dispatch({ effects: readOnly.reconfigure(value ? [EditorView.editable.of(false), EditorState.readOnly.of(true)] : []) });
+    },
+    /** Editor → Auto Pair: reconfigure bracket/quote and Markdown pairing for this editor. */
+    setAutoPair(enabled, markdown = editorDefaults.autoPairMarkdown) {
+      if (typeof enabled === 'boolean') editorDefaults.autoPairBrackets = enabled;
+      if (typeof markdown === 'boolean') editorDefaults.autoPairMarkdown = markdown;
+      view.dispatch({ effects: autoPair.reconfigure(pairConfiguration()) });
+    },
+    /** Editor → Display source for simple blocks on focus: refresh decorations. */
+    setShowSourceOnFocus(value) {
+      if (typeof value !== 'boolean' || editorDefaults.showSourceOnFocus === value) return;
+      editorDefaults.showSourceOnFocus = value;
+      view.dispatch({ effects: refreshEffect.of(true) });
+    },
+    /** Editor → Indent Size on Save: tab width and indent unit. */
+    setIndentSize(size) {
+      const width = Math.max(1, Math.min(8, Number(size) || 2));
+      view.dispatch({ effects: indentConfig.reconfigure([indentUnit.of(' '.repeat(width)), EditorState.tabSize.of(width)]) });
+    },
+    /** "Insert Final New Line On Save": append one break when the last line lacks it. */
+    appendTrailingNewline() {
+      const end = view.state.doc.length;
+      if (!end) return false;
+      if (view.state.doc.lineAt(end).text === '') return false;
+      view.dispatch({ changes: { from: end, insert: '\n' } });
+      return true;
+    },
     find() { openSearchPanel(view); },
     setContent(value) {
       // A reload / history restore replaces the baseline the newline style is
@@ -1671,6 +1899,13 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     jumpToSelection() { view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'center' }) }); view.focus(); },
     selectLine() { selectLine(view); view.focus(); },
     selectScope() { selectScope(view); },
+    selectRange(from, to) { view.dispatch({ selection: EditorSelection.range(from, to), scrollIntoView: true }); view.focus(); },
+    /** Rewrite this document's line ending style; the next save writes it out. */
+    setLineEnding(style) {
+      eol.eol = style === 'crlf' ? '\r\n' : '\n';
+      eol.mixed = false;
+      onChange(applyEol(view.state.doc.toString(), eol));
+    },
     deleteLine() { deleteLine(view); view.focus(); },
     deleteWord() { deleteGroupBackward(view); view.focus(); },
     indent() { indentMore(view); view.focus(); },
@@ -1734,11 +1969,14 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
     prefix(prefix) {
       const selection = view.state.selection.main;
       const first = view.state.doc.lineAt(selection.from), last = view.state.doc.lineAt(selection.to);
+      const resolved = prefix === '> ' ? listMarkerPrefix('quote')
+        : prefix === '- [ ] ' ? `${listMarkerPrefix('unordered')}[ ] `
+        : prefix;
       const changes = [];
       for (let n = first.number; n <= last.number; n++) {
         const line = editableLine(view.state.doc.line(n));
-        const old = line.text.match(/^(?:#{1,6}\s|>\s|[-*+]\s(?:\[[ xX]\]\s)?)/)?.[0] || '';
-        changes.push({ from: line.from, to: line.from + old.length, insert: prefix });
+        const old = line.text.match(/^(?:#{1,6}\s|>\s+[-*+]\s(?:\[[ xX]\]\s)?|>\s|[-*+]\s+(?:\[[ xX]\]\s)?)/)?.[0] || '';
+        changes.push({ from: line.from, to: line.from + old.length, insert: resolved });
       }
       view.dispatch({ changes }); view.focus();
     },
@@ -1762,7 +2000,7 @@ export function createEditor(parent, doc, onChange, onSelection, onCommand, onIm
       for (let n = first.number, i = 1; n <= last.number; n++, i++) {
         const line = editableLine(view.state.doc.line(n));
         const old = line.text.match(/^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s)?/)?.[0] || '';
-        changes.push({ from: line.from, to: line.from + old.length, insert: kind === 'ordered' ? `${i}. ` : '- ' });
+        changes.push({ from: line.from, to: line.from + old.length, insert: listMarkerPrefix(kind === 'ordered' ? 'ordered' : 'unordered', i) });
       }
       view.dispatch({ changes }); view.focus();
     },

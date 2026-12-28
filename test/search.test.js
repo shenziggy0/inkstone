@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { searchFolder, searchText, buildMatcher, validateEntryName, listSearchFiles } from '../electron/search.cjs';
+import { searchFolder, searchText, buildMatcher, validateEntryName, listSearchFiles, isMarkdownFile } from '../electron/search.cjs';
 import { inside } from '../electron/store.cjs';
 
 test('literal search finds every occurrence in a line', () => {
@@ -59,16 +59,22 @@ test('folder search groups matches, skips node_modules and oversized files', asy
     await fs.writeFile(path.join(root, '.git', 'skip.md'), '共同关键词\n');
     await fs.writeFile(path.join(root, 'big.md'), `共同关键词\n${'x'.repeat(5 * 1024 * 1024)}`);
     await fs.writeFile(path.join(root, 'notes.txt'), 'nothing here\n');
+    await fs.writeFile(path.join(root, 'c.qmd'), '共同关键词 qmd\n');
+    await fs.writeFile(path.join(root, 'd.rmd'), '共同关键词 rmd\n');
+    await fs.writeFile(path.join(root, 'e.mdx'), '共同关键词 mdx\n');
+    await fs.writeFile(path.join(root, 'f.apib'), '共同关键词 apib\n');
+    await fs.writeFile(path.join(root, 'notes.text'), '共同关键词 text\n');
+    await fs.writeFile(path.join(root, 'not-doc.json'), '共同关键词 json\n');
 
     const result = await searchFolder(root, '共同关键词');
     assert.equal(result.cancelled, false);
     const names = result.files.map(file => file.relative).sort();
-    assert.deepEqual(names, ['a.md', 'sub/b.markdown']);
+    assert.deepEqual(names, ['a.md', 'c.qmd', 'd.rmd', 'e.mdx', 'f.apib', 'notes.text', 'sub/b.markdown']);
     assert.equal(result.skippedLarge, 1);
-    assert.ok(!names.some(name => name.includes('node_modules') || name.includes('.git') || name.endsWith('.txt')), 'node_modules / .git / 非 Markdown 文件不参与');
+    assert.ok(!names.some(name => name.includes('node_modules') || name.includes('.git') || name.endsWith('.json')), 'node_modules / .git / 非文档文件不参与');
     const sub = result.files.find(file => file.relative === 'sub/b.markdown');
     assert.equal(sub.matches.length, 2);
-    assert.equal(result.total, 3);
+    assert.equal(result.total, 8);
 
     const regex = await searchFolder(root, '共同关键[词]', { regex: true });
     assert.deepEqual(regex.files, result.files);
@@ -186,6 +192,14 @@ test('folder search can find a pathless draft without an open folder', async () 
   assert.equal(result.files[0].matches[0].line, 3);
   assert.equal(result.files[0].matches[0].column, 2);
   assert.equal((await searchFolder(null, '望远镜')).total, 0);
+});
+
+test('search recognises all 13 Markdown extensions and both plain-text extensions', () => {
+  for (const extension of ['md', 'markdown', 'mmd', 'mdown', 'mkd', 'mdwn', 'mdtxt', 'mdtext', 'rmarkdown', 'rmd', 'apib', 'qmd', 'mdx', 'txt', 'text']) {
+    assert.equal(isMarkdownFile(`note.${extension}`), true, `.${extension} 应可搜索`);
+    assert.equal(isMarkdownFile(`NOTE.${extension.toUpperCase()}`), true);
+  }
+  for (const name of ['image.png', 'data.csv', 'script.js', 'note.md.bak']) assert.equal(isMarkdownFile(name), false);
 });
 
 test('零宽正则按码点前进，行首缩进、表情和行尾的选区宽度为零', () => {

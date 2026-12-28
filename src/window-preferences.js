@@ -3,6 +3,11 @@
 export function syncPdfSettings(local, shared) {
   if (shared?.pdfExport) local.pdfExport = shared.pdfExport;
   if (Array.isArray(shared?.pdfPresets)) local.pdfPresets = shared.pdfPresets;
+  if (Array.isArray(shared?.exportProfiles)) local.exportProfiles = shared.exportProfiles;
+  if (shared?.customShortcuts && typeof shared.customShortcuts === 'object' && !Array.isArray(shared.customShortcuts)) {
+    local.customShortcuts = shared.customShortcuts;
+  }
+  if (Array.isArray(shared?.pinnedFolders)) local.pinnedFolders = shared.pinnedFolders;
 }
 
 // Native controls are in DIPs. Zoom is per WebFrame, including when Chromium

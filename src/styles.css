@@ -370,3 +370,48 @@ kbd { font: 13px var(--font-body); color: var(--color-ink); }
   .print-document pre { white-space: pre-wrap; }
   .print-document a { color: inherit; }
 }
+
+/* Typora View → Readonly Mode / Show Status Bar */
+body.read-only .cm-content { cursor: default; }
+body.statusbar-hidden .statusbar { display: none !important; }
+
+/* Typora Markdown → Whitespace / Code Fences preferences */
+body.indent-first-line .md-widget p { text-indent: 2em; }
+body.code-nowrap .md-widget pre code, body.code-nowrap .cm-content .cm-line pre code { white-space: pre; overflow-x: auto; }
+
+/* Markdown → Code Fences → Display line numbers */
+.md-widget .code-block code { counter-reset: code-line; }
+.md-widget .code-block .code-line { display: block; position: relative; padding-left: 2.6em; min-height: 1.5em; }
+.md-widget .code-block .code-line::before { counter-increment: code-line; content: counter(code-line); position: absolute; left: 0; width: 2em; text-align: right; color: var(--color-muted); user-select: none; }
+
+/* View → Visible <br/> and Markdown → ```math fence */
+.md-widget .visible-break { color: var(--color-muted); font-size: .82em; margin: 0 .12em; user-select: none; }
+.md-widget pre.math-block { margin: 1em 0; padding: .5em 0; background: transparent; border: 0; overflow-x: auto; font-family: inherit; }
+.md-widget pre.math-block.math-error { color: var(--color-error); white-space: pre-wrap; padding: .6em .8em; background: color-mix(in srgb, var(--color-error) 8%, transparent); border-radius: 6px; }
+
+
+/* Appearance → Always Show Word Count: when off, the status-bar count fades
+   in on hover, keyboard focus or an active selection instead of staying put. */
+body.hide-word-count .statusbar #statistics { opacity: 0; transition: opacity var(--dur-short, .12s) ease; }
+body.hide-word-count .statusbar:hover #statistics,
+body.hide-word-count .statusbar:focus-within #statistics { opacity: 1; }
+/* ── Typora parity: tab bar toggle, status popovers, modal forms ───────── */
+body.hide-tab-bar .tabbar { display: none !important; }
+.status-popover { position: fixed; right: 18px; bottom: 46px; z-index: 55; width: min(320px, calc(100vw - 32px)); max-height: min(60vh, 420px); overflow: auto; padding: var(--space-lg); border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: 0 14px 36px var(--color-shadow); }
+.status-popover[hidden] { display: none; }
+.status-popover h3 { margin: 0 0 var(--space-sm); font-size: var(--text-sm); }
+.word-count-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm) var(--space-md); font-size: var(--text-xs); color: var(--color-muted); }
+.word-count-grid strong { display: block; font: 650 var(--text-md) var(--font-body); color: var(--color-ink); }
+.outline-popover-list { display: flex; flex-direction: column; gap: 2px; }
+.outline-popover-list button { padding: 6px 8px; text-align: left; border-radius: var(--radius-sm); font-size: var(--text-sm); }
+.outline-popover-list button:hover { background: var(--color-hover); }
+.setup-form { display: flex; flex-direction: column; gap: var(--space-md); margin-top: var(--space-md); }
+.setup-form label { display: flex; align-items: center; justify-content: space-between; gap: var(--space-lg); font-size: var(--text-sm); }
+.setup-form input[type="text"], .setup-form input[type="url"], .setup-form input[type="number"], .setup-form select { width: min(340px, 62%); }
+.setup-form .checkbox-label { justify-content: flex-start; gap: var(--space-sm); }
+.info-table { width: 100%; border-collapse: collapse; margin-top: var(--space-md); font-size: var(--text-sm); }
+.info-table th, .info-table td { padding: 8px 10px; border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; word-break: break-all; }
+.info-table th { width: 8em; color: var(--color-muted); font-weight: 500; }
+.help-text h3 { margin: var(--space-lg) 0 var(--space-sm); font-size: var(--text-md); }
+.help-text pre, .help-text code { font-family: var(--font-code); }
+.file-item.reveal-target { background: var(--color-selected); box-shadow: inset 3px 0 var(--color-accent); }

@@ -1,4 +1,5 @@
 import { assetURL, decodeAssetReference, escapeHTML } from './markdown.js';
+import { webpQualityFor } from './image-quality.js';
 import './resources.css';
 
 const sizeLabel = bytes => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB';
@@ -170,7 +171,7 @@ export async function openResources({ current, api, showDialog, notify, flush, r
 
 // Animated PNG has an acTL chunk before its first frame. GIF and WebP may
 // also carry animation, so never flatten either of those formats.
-export async function preparePastedImage(file) {
+export async function preparePastedImage(file, quality = 'high') {
   if (!['image/png', 'image/jpeg'].includes(file.type)) return file;
   let bitmap;
   try {
@@ -188,7 +189,7 @@ export async function preparePastedImage(file) {
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     canvas.getContext('2d').drawImage(bitmap, 0, 0);
-    const result = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.86));
+    const result = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', webpQualityFor(quality)));
     return result?.type === 'image/webp' && result.size < file.size ? result : file;
   } catch { return file; }
   finally { bitmap?.close(); }

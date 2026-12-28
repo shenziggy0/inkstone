@@ -13,9 +13,16 @@ const { Desk, pruneUnsavedAssets } = require('./desk.cjs');
 const { registerResources, resourceFilename } = require('./resources.cjs');
 const { WorkspaceState, claimMacFolderAccessReset } = require('./session.cjs');
 const { parseDocumentPaths } = require('./argv.cjs');
-const { DEFAULT_PDF_EXPORT, normalizePdfExport, normalizePdfPresets, buildPdfPrintOptions, pdfPageCSS, checkPngSize, PNG_LIMITS } = require('./export-settings.cjs');
+const { DEFAULT_PDF_EXPORT, normalizePdfExport, normalizePdfPresets, normalizeExportProfile, normalizeExportProfiles, splitPandocArgs, expandCustomCommand, buildPdfPrintOptions, pdfPageCSS, checkPngSize, PNG_LIMITS } = require('./export-settings.cjs');
+const { MARKDOWN_EXTENSIONS, PLAIN_TEXT_EXTENSIONS, SUPPORTED_EXTENSIONS } = require('./file-types.cjs');
+const { CUSTOMIZABLE_SHORTCUTS, normalizeAccelerator, normalizeCustomShortcuts, detectShortcutConflicts } = require('./shortcuts.cjs');
 const { hasConfiguredImageRoot, rewriteRootImages } = require('./pandoc-ast.cjs');
 const { readThemeCSS } = require('./theme-css.cjs');
+const { uploadImages, uploadImageFile } = require('./image-upload.cjs');
+const { autoUploadPolicy } = require('./image-policy.cjs');
+const { ENCODING_LABELS, canonicalEncoding, decodeWithEncoding, contentStatistics } = require('./encoding.cjs');
+const { UI_EN } = require('./i18n.mjs');
+const os = require('node:os');
 const run = promisify(execFile);
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 if (process.env.INKSTONE_TEST_USER_DATA) app.setPath('userData', process.env.INKSTONE_TEST_USER_DATA);
@@ -23,7 +30,21 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'inkstone-asset', privileges: { 
 
 const desk = new Desk(app.getPath('userData'));
 let preferences = { reverseFiles: false, paragraphMoves: false, imageByDocument: false, pasteWebP: false, keepDrafts: true, dailyGoal: 500,
-  editorFont: 'system', toolbarStyle: 'standard', theme: 'system', fontSize: 16, lineWidth: 860, autoSave: false, focus: false, typewriter: false, spellcheck: false, mathNumbering: false, headingNumbering: false, sidebarWidth: 240, zoomLevel: 0, windowBounds: null, windowMaximized: false, showFormatbar: true, uiMode: 'typora', sidebarVisible: false, workbenchSidebarVisible: true, restoreSession: true, uiDefaultsMigrated: false, imageRoot: '', pdfExport: { ...DEFAULT_PDF_EXPORT }, pdfPresets: [] };
+  editorFont: 'system', toolbarStyle: 'standard', theme: 'system', fontSize: 16, lineWidth: 860, autoSave: false, focus: false, typewriter: false, spellcheck: false, mathNumbering: false, headingNumbering: false, sidebarWidth: 240, zoomLevel: 0, windowBounds: null, windowMaximized: false, showFormatbar: true, uiMode: 'typora', sidebarVisible: false, workbenchSidebarVisible: true, restoreSession: true, uiDefaultsMigrated: false, imageRoot: '', pdfExport: { ...DEFAULT_PDF_EXPORT }, pdfPresets: [], exportProfiles: [], customShortcuts: {}, windowStyle: 'seamless', pinnedFolders: [],
+  // Typora 1.14.18 parity: appearance, editing, syntax, export and general options.
+  readOnly: false, alwaysOnTop: false, quitOnLastWindowClosed: true, statusBarVisible: true,
+  showTabs: true, spellCheckWhileTyping: false, firstLineIndent: false,
+  themeDark: 'builtin:night', useSeparateDarkTheme: true, fontSizeMode: 'auto', alwaysShowWordCount: true, showEditorToolbar: false,
+  autoLinks: true, inlineMath: true, subscript: true, superscript: true, highlight: true, alertBlock: true, diagrams: true,
+  smartPunctuation: 'off', smartQuotes: false, smartDashes: false, smartQuotesStyle: 'curly', remapPunctuation: false,
+  preserveSingleLineBreak: true, indentFirstLine: false, visibleBreak: false,
+  codeLineNumbers: false, codeAutoWrap: true, defaultLineEnding: 'lf', insertFinalNewLine: false,
+  autoPairBrackets: true, autoPairMarkdown: false, emojiAutocomplete: true, showSourceOnFocus: false, copyMarkdownByDefault: true, copyWholeLine: false, typewriterCenter: true,
+  indentSize: 2, prettyIndentation: false,
+  imageInsertAction: 'assets', imageCustomFolder: '', applyLocalImages: false, applyOnlineImages: false, autoUploadYaml: false, imageRelativePath: true, imageDotSlash: false, imageEscapeURL: false, imageQuality: 'high', imageUploader: 'none', picgoPath: '', imageUploadCommand: '', pandocPath: '',
+  defaultExportFolder: 'auto', exportFolder: '', afterExport: 'none',
+  onLaunch: 'restore-all', launchFolder: '', defaultExtension: 'md', saveWithoutAsking: false, recordRecent: true, showHiddenFiles: false, fileTreeFilter: 'supported', fileTreePatterns: [],
+  dropBehavior: 'open', codeShiftTabIndent: false, mathBrackets: true, mathCodeBlock: true, mathPhysics: false, mathLegacyInline: false, language: 'system' };
 // Recent documents / folders and the session restored at startup.
 const workspace = new WorkspaceState(app.getPath('userData'));
 const pendingFiles = [];
@@ -31,7 +52,35 @@ const suppressed = new Set();
 // External changes are reported once per disk version. A Map (instead of a Set)
 // lets a later edit of the same file prompt again, and never blocks a second doc.
 const notified = new Map();
-const filters = [{ name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'txt'] }];
+const defaultExtension = () => String(preferences.defaultExtension || 'md').replace(/[^a-z0-9]/gi, '') || 'md';
+const untitledName = () => `未命名.${defaultExtension()}`;
+const isUntitledDraftName = name => /^未命名(\.[A-Za-z0-9]+)?$/.test(String(name || ''));
+const markdownFilters = () => [
+  { name: mainTr('所有支持的格式'), extensions: [...new Set([...SUPPORTED_EXTENSIONS, defaultExtension()])] },
+  { name: mainTr('Markdown 文档'), extensions: [...new Set([...MARKDOWN_EXTENSIONS, defaultExtension()])] },
+  { name: mainTr('纯文本文档'), extensions: [...PLAIN_TEXT_EXTENSIONS] },
+  { name: mainTr('所有文件'), extensions: ['*'] }
+];
+const PINNED_FOLDER_LIMIT = 12;
+const samePath = (left, right) => {
+  if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) return false;
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
+const normalizePinnedFolders = value => {
+  if (!Array.isArray(value)) return [];
+  const result = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue;
+    const folder = entry.trim();
+    if (!folder || folder.length > 4096 || folder.includes('\0') || isNetworkPath(folder)) continue;
+    if (result.some(existing => samePath(existing, folder))) continue;
+    result.push(folder);
+    if (result.length >= PINNED_FOLDER_LIMIT) break;
+  }
+  return result;
+};
 // Windows / Linux draw a frameless window with a native overlay for the system
 // window buttons, so the application's own topbar is the only title bar.
 // macOS keeps `hiddenInset` with the traffic lights inside that topbar.
@@ -42,9 +91,35 @@ const trafficLights = mode => ({ x: 18, y: (barHeight(mode) - 14) / 2 });
 // One platform-dependent name for the deleted-files location, used by menus,
 // the command palette, the confirmation dialog and the notifications.
 const TRASH_NAME = MAC ? '废纸篓' : '回收站';
+/** Localize native dialog/menu text for the English UI. */
+function mainTr(text) {
+  if (effectiveUiLanguage() !== 'en' || typeof text !== 'string') return text;
+  if (Object.prototype.hasOwnProperty.call(UI_EN, text)) return UI_EN[text];
+  const rules = [
+    [/^移到(?:废纸篓|回收站)$/, 'Move to Trash'],
+    [/^保存“(.+)”的更改？$/, 'Save changes to “$1”?'],
+    [/^将“(.+)”移到(?:废纸篓|回收站)？$/, 'Move “$1” to Trash?'],
+    [/^“(.+)”有未保存的修改，仍要移到(?:废纸篓|回收站)？$/, '“$1” has unsaved changes. Move to Trash anyway?'],
+    [/^用系统默认程序打开“(.+)”？$/, 'Open “$1” with the default application?'],
+    [/^文件夹及其中的内容都会移到(?:废纸篓|回收站)。$/, 'The folder and its contents will be moved to Trash.'],
+    [/^可以稍后从(?:废纸篓|回收站)恢复。$/, 'You can restore it later from Trash.']
+  ];
+  for (const [pattern, replacement] of rules) {
+    if (pattern.test(text)) return text.replace(pattern, replacement);
+  }
+  return text;
+}
+/** Match the renderer's chrome while the native window controls are visible. */
+const BUILTIN_THEME_NAMES = Object.freeze(['github', 'gothic', 'newsprint', 'night', 'pixyll', 'whitey']);
+const SMART_QUOTES_STYLES = Object.freeze(['curly', 'guillemet', 'german', 'cjk', 'angle']);
+const BUILTIN_THEME_DIRECTORY = path.join(__dirname, 'themes');
+const isBuiltinTheme = value => typeof value === 'string' && value.startsWith('builtin:') && BUILTIN_THEME_NAMES.includes(value.slice(8));
+const isCustomTheme = value => typeof value === 'string' && value.startsWith('custom:') && safeName(value.slice(7)) && value.endsWith('.css');
+const isThemeValue = value => ['system', 'light', 'dark', 'sepia'].includes(value) || isBuiltinTheme(value) || isCustomTheme(value);
+const isDarkTheme = value => value === 'dark' || value === 'builtin:night';
 /** Match the renderer's chrome while the native window controls are visible. */
 function titleBarOverlay({ uiMode, theme }) {
-  const dark = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors);
+  const dark = isDarkTheme(theme) || (theme === 'system' && nativeTheme.shouldUseDarkColors);
   const writing = uiMode !== 'workbench';
   const color = writing
     ? (dark ? '#303030' : theme === 'sepia' ? '#fbf6eb' : '#ffffff')
@@ -118,10 +193,11 @@ const safeName = name => typeof name === 'string' && name === path.basename(name
 
 /** Pandoc is optional. Probe once so the UI can explain what is available. */
 let pandocCache;
+const pandocCommand = () => typeof preferences.pandocPath === 'string' && preferences.pandocPath.trim() ? preferences.pandocPath.trim() : 'pandoc';
 async function pandoc() {
   if (pandocCache !== undefined) return pandocCache;
   try {
-    const { stdout } = await run('pandoc', ['--version'], { timeout: 5000, maxBuffer: 256 * 1024 });
+    const { stdout } = await run(pandocCommand(), ['--version'], { timeout: 5000, maxBuffer: 256 * 1024 });
     pandocCache = { installed: true, version: String(stdout).split('\n')[0] || 'Pandoc' };
   } catch { pandocCache = { installed: false, version: null }; }
   return pandocCache;
@@ -158,6 +234,7 @@ function htmlToMarkdown(html) {
  * files next to the document and removes the folder.
  */
 const unsavedAssetsFor = id => unsavedAssetsDirectory(app.getPath('userData'), id);
+const listOptions = () => ({ showHidden: !!preferences.showHiddenFiles, filter: preferences.fileTreeFilter || 'supported', patterns: Array.isArray(preferences.fileTreePatterns) ? preferences.fileTreePatterns : [] });
 const resourcePath = doc => doc.path || doc.sourcePath;
 // The document's own `typora-root-url` wins; the optional preference is only a
 // fallback for documents that configure none. Both are re-validated by the
@@ -227,7 +304,7 @@ function rememberFolderEntries(resolved, entries) {
 async function currentFolderEntries() {
   const target = root;
   if (!target) return [];
-  return rememberFolderEntries(target, await listMarkdown(target));
+  return rememberFolderEntries(target, await listMarkdown(target, listOptions()));
 }
 
 /**
@@ -236,7 +313,7 @@ async function currentFolderEntries() {
  */
 function commitFolder(resolved) {
   root = resolved;
-  workspace.recordFolder(resolved);
+  if (preferences.recordRecent !== false) workspace.recordFolder(resolved);
   refreshMenuSoon();
   const context = contextStorage.getStore() || primary;
   if (context) {
@@ -287,7 +364,7 @@ const folderChoiceUnchanged = ticket => {
  * workspace it already shows instead of a tree whose path and entries disagree.
  */
 async function selectFolder(resolved, ticket) {
-  const entries = await listMarkdown(resolved);
+  const entries = await listMarkdown(resolved, listOptions());
   if (!folderChoiceUnchanged(ticket)) return null;
   commitFolder(resolved);
   return folderInfo(resolved, entries);
@@ -304,7 +381,7 @@ async function currentFolderInfo() {
   for (;;) {
     const target = root;
     if (!target) return null;
-    const entries = await listMarkdown(target);
+    const entries = await listMarkdown(target, listOptions());
     if (root === target) return folderInfo(target, entries);
   }
 }
@@ -330,7 +407,7 @@ async function adoptParentFolder(record) {
   if (isNetworkPath(record.path) || isNetworkPath(parent)) return null;
   const context = contextStorage.getStore() || primary;
   const choice = context?.folderChoice ?? 0;
-  const entries = await listMarkdown(parent).catch(() => null);
+  const entries = await listMarkdown(parent, listOptions()).catch(() => null);
   if (!entries || root) return null;
   // A manual folder choice (even one still scanning) outranks this automatic
   // adoption: give up without committing or rescanning anything.
@@ -409,7 +486,7 @@ async function quitAllWindows() {
 }
 
 /** Create an independent editor window with its own documents and recovery. */
-function createWindow() {
+function createWindow(options = {}) {
   const index = windowCounter++;
   const userData = app.getPath('userData');
   const recovery = index === 0
@@ -426,6 +503,9 @@ function createWindow() {
     // The folder this window adopted from an opened file, until the renderer
     // has drawn it once (see `activeFolder`).
     pendingFolder: null,
+    // Documents prepared by a Window menu action (Move Tab to New Window)
+    // before the renderer's bootstrap runs.
+    pendingRecords: null, pendingReady: null,
     // Newest explicit folder choice; a scan whose ticket is older is dropped.
     folderChoice: 0,
     // Folder search state: the newest query cancels the one before it.
@@ -437,16 +517,23 @@ function createWindow() {
   const restored = visibleBounds(preferences.windowBounds) || {};
   const window = new BrowserWindow({
     width: 1240, height: 840, ...restored, minWidth: 720, minHeight: 480, title: 'Inkstone',
+    show: options.show !== false,
     backgroundColor: titleBarOverlay(context).color,
     ...(frameless
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: trafficLights(context.uiMode) }
       : { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay(context), autoHideMenuBar: true }),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true }
   });
+  if (preferences.alwaysOnTop) window.setAlwaysOnTop(true);
   context.win = window;
   const contentsId = window.webContents.id;
   contexts.set(contentsId, context);
   if (!primary) primary = context;
+  try { window.webContents.session.setSpellCheckerEnabled(!!preferences.spellCheckWhileTyping); } catch { /* older Electron */ }
+  if (typeof options.prepare === 'function') {
+    context.pendingReady = Promise.resolve().then(() => options.prepare(context));
+  }
+  if (options.hiddenUntilReady) window.once('ready-to-show', () => { if (!window.isDestroyed() && !options.keepHidden) window.show(); });
 
   let boundsTimer;
   const persistWindowState = () => {
@@ -482,9 +569,9 @@ function createWindow() {
     if (window.isDestroyed() || details?.reason === 'clean-exit') return;
     const { response } = await dialog.showMessageBox(window, {
       type: 'error',
-      message: '编辑器窗口意外退出',
-      detail: '未保存的内容已保留在恢复目录中。可以重新加载窗口继续编辑，或关闭窗口。',
-      buttons: ['重新加载窗口', '关闭窗口'],
+      message: mainTr('编辑器窗口意外退出'),
+      detail: mainTr('未保存的内容已保留在恢复目录中。可以重新加载窗口继续编辑，或关闭窗口。'),
+      buttons: [mainTr('重新加载窗口'), mainTr('关闭窗口')],
       defaultId: 0, cancelId: 1
     }).catch(() => ({ response: 1 }));
     if (window.isDestroyed()) return;
@@ -524,7 +611,12 @@ function createWindow() {
  */
 function menuTemplate() {
   const mac = MAC;
-  const item = (label, accelerator, name) => ({ label, accelerator, click: () => command(name) });
+  const shortcutOverrides = normalizeCustomShortcuts(preferences.customShortcuts);
+  const resolveAccelerator = (name, accelerator) => Object.prototype.hasOwnProperty.call(shortcutOverrides, name)
+    ? (shortcutOverrides[name] === '' ? undefined : shortcutOverrides[name])
+    : accelerator;
+  const item = (label, accelerator, name) => ({ label, accelerator: resolveAccelerator(name, accelerator), click: () => command(name) });
+  const payloadItem = (label, name, payload) => ({ label, click: () => command(name, payload) });
   const macKey = (key, fallback) => mac ? key : fallback;
   return [
     ...(mac ? [{ label: 'Inkstone', submenu: [{ role: 'about', label: '关于墨页' }, { type: 'separator' }, item('偏好设置…', 'CmdOrCtrl+,', 'settings'), item('打开主题文件夹…', null, 'themes-folder'), { type: 'separator' }, { role: 'services', label: '服务' }, { role: 'hide', label: '隐藏墨页' }, { role: 'hideOthers', label: '隐藏其他' }, { role: 'unhide', label: '全部显示' }, { type: 'separator' }, { label: '退出墨页', accelerator: 'Cmd+Q', click: () => quitAllWindows() }] }] : []),
@@ -537,7 +629,7 @@ function menuTemplate() {
       // its explicit menu item (and the sidebar button) without stealing a key.
       item('打开文件夹…', mac ? null : 'CmdOrCtrl+Shift+O', 'folder'),
       item('在文件夹中搜索…', 'CmdOrCtrl+Shift+F', 'folder-search'),
-      item('写作台…', 'CmdOrCtrl+Shift+D', 'desk'),
+      item('写作台…', 'CmdOrCtrl+Shift+Y', 'desk'),
       item('收藏当前文稿', null, 'favorite'), item('放入草稿箱', null, 'park-draft'),
       { label: '最近打开', submenu: recentMenuTemplate() },
       // Quick open is ⌘⇧O on macOS and Ctrl+P on Windows / Linux; ⌘P stays
@@ -546,12 +638,35 @@ function menuTemplate() {
       item('重新打开已关闭文件', 'CmdOrCtrl+Shift+T', 'reopen-closed'),
       { type: 'separator' },
       item('保存', 'CmdOrCtrl+S', 'save'), item('另存为…', 'CmdOrCtrl+Shift+S', 'save-as'), item('关闭文档', 'CmdOrCtrl+W', 'close'),
+      item('全部保存…', null, 'save-all'), item('关闭全部', null, 'close-all'),
       // The tab bar is hidden in the default appearance, so every document
       // action lives here and in the command palette as well.
       item('重命名 / 移动…', 'CmdOrCtrl+Shift+R', 'rename'),
       item('在文件夹中显示', null, 'reveal'),
       item(`移到${TRASH_NAME}`, null, 'trash'),
-      { type: 'separator' }, item('导入…', null, 'import'), item('导出…', 'CmdOrCtrl+Shift+E', 'export'),
+      item('创建副本', null, 'duplicate'),
+      item('移动到…', null, 'move-to'),
+      item('文件信息…', null, 'file-info'),
+      item('在文件树中显示', null, 'reveal-in-tree'),
+      item('从磁盘重新加载', null, 'reload-from-disk'),
+      { label: '以指定编码重新打开', submenu: ENCODING_LABELS.map(label => payloadItem(label, 'reopen-with-encoding', label)) },
+      { type: 'separator' },       item('导入…', null, 'import'), item('导出…', 'CmdOrCtrl+Shift+E', 'export'),
+      { label: '导出为', submenu: [
+        payloadItem('PDF', 'export-format', 'pdf'), payloadItem('HTML', 'export-format', 'html'),
+        payloadItem('HTML (无样式)', 'export-format', 'html-unstyled'), payloadItem('图片', 'export-format', 'png'),
+        { type: 'separator' },
+        payloadItem('Word (.docx)', 'export-format', 'docx'), payloadItem('OpenOffice', 'export-format', 'odt'),
+        payloadItem('RTF', 'export-format', 'rtf'), payloadItem('Epub', 'export-format', 'epub'),
+        payloadItem('LaTeX', 'export-format', 'tex'), payloadItem('MediaWiki', 'export-format', 'mediawiki'),
+        payloadItem('reStructuredText', 'export-format', 'rst'), payloadItem('Textile', 'export-format', 'textile'),
+        payloadItem('OPML', 'export-format', 'opml'),
+        { type: 'separator' },
+        item('使用上一次设置导出', null, 'export-with-previous'),
+        item('导出并覆盖上一次的文件', null, 'export-overwrite-previous'),
+        { label: '导出设置…', click: () => command('export-profiles') }
+      ] },
+      { label: '页面设置…', click: () => command('page-setup') },
+      { label: '打印…', click: () => command('print') },
       item('排版与发布…', null, 'publish'), item('图片与引用…', null, 'resources'),
       item('写作统计…', null, 'writing-stats'), item('AI 写作助手…', null, 'assistant'),
       item('查看保存历史…', null, 'history'),
@@ -564,6 +679,7 @@ function menuTemplate() {
       { type: 'separator' },
       item('复制为 Markdown', 'CmdOrCtrl+Shift+C', 'copy-markdown'),
       item('复制为 HTML', null, 'copy-html'),
+      item('复制图片内容', null, 'copy-image-content'),
       item('粘贴为纯文本', 'CmdOrCtrl+Shift+V', 'paste-plain'),
       item('插入表情…', null, 'emoji'),
       item('选择行 / 表格行', 'CmdOrCtrl+L', 'select-line'),
@@ -574,7 +690,43 @@ function menuTemplate() {
       item('查找与替换', 'CmdOrCtrl+F', 'find'), item('替换…', 'CmdOrCtrl+H', 'replace'),
       item('跳转到顶部', macKey('Cmd+Up', 'Ctrl+Home'), 'jump-top'),
       item('跳转到底部', macKey('Cmd+Down', 'Ctrl+End'), 'jump-bottom'),
-      item('跳转到光标', 'CmdOrCtrl+J', 'jump-to-selection')
+      item('跳转到光标', 'CmdOrCtrl+J', 'jump-to-selection'),
+      item('跳转到行首', macKey('Cmd+Left', 'Home'), 'jump-line-start'),
+      item('跳转到行尾', macKey('Cmd+Right', 'End'), 'jump-line-end'),
+      item('选择段落或块', null, 'select-block'),
+      item('删除块', null, 'delete-block'),
+      item('上移该行', null, 'move-row-up'), item('下移该行', null, 'move-row-down'),
+      { type: 'separator' },
+      item('复制为纯文本', null, 'copy-plain'),
+      item('复制内容并简化格式', null, 'copy-without-theme-styling'),
+      item('粘贴并匹配样式', null, 'paste-match-style'),
+      { type: 'separator' },
+      { label: '数学工具', submenu: [item('刷新所有数学公式', null, 'math-refresh')] },
+      { label: '替换', submenu: [
+        { label: '输入时转换', type: 'checkbox', checked: preferences.smartPunctuation === 'input', click: () => command('set-smart-punctuation', 'input') },
+        { label: '渲染时转换', type: 'checkbox', checked: preferences.smartPunctuation === 'render', click: () => command('set-smart-punctuation', 'render') },
+        { type: 'separator' },
+        { label: '智能引号', type: 'checkbox', checked: !!preferences.smartQuotes, click: () => command('toggle-pref', 'smartQuotes') },
+        { label: '智能破折号', type: 'checkbox', checked: !!preferences.smartDashes, click: () => command('toggle-pref', 'smartDashes') },
+        { label: '解析时转换 Unicode 标点', type: 'checkbox', checked: !!preferences.remapPunctuation, click: () => command('toggle-pref', 'remapPunctuation') },
+        { type: 'separator' },
+        { label: '更多选项…', click: () => command('settings', 'markdown') }
+      ] },
+      { label: '拼写和语法', submenu: [
+        { label: '输入时检查拼写', type: 'checkbox', checked: !!preferences.spellCheckWhileTyping, click: () => command('toggle-pref', 'spellCheckWhileTyping') },
+        item('立即检查文稿', null, 'spellcheck-document')
+      ] },
+      { label: '空白与换行', submenu: [
+        { label: '段落首行缩进', type: 'checkbox', checked: !!(preferences.firstLineIndent || preferences.indentFirstLine), click: () => command('toggle-pref', 'firstLineIndent') },
+        { label: '显示 <br/>', type: 'checkbox', checked: !!preferences.visibleBreak, click: () => command('toggle-pref', 'visibleBreak') },
+        { label: '保留单个换行符', type: 'checkbox', checked: preferences.preserveSingleLineBreak !== false, click: () => command('toggle-pref', 'preserveSingleLineBreak') }
+      ] },
+      { label: '换行符', submenu: [
+        item('Windows 换行符 (CRLF)', null, 'line-endings-crlf'),
+        item('Unix 换行符 (LF)', null, 'line-endings-lf'),
+        { type: 'separator' },
+        { label: '保存时在文末添加空行', type: 'checkbox', checked: !!preferences.insertFinalNewLine, click: () => command('toggle-pref', 'insertFinalNewLine') }
+      ] }
     ] },
     { label: '段落', submenu: [
       ...[1, 2, 3, 4, 5, 6].map(n => item(`${n} 级标题`, `CmdOrCtrl+${n}`, `heading-${n}`)),
@@ -584,6 +736,11 @@ function menuTemplate() {
       item('插入表格', macKey('Cmd+Alt+T', 'Ctrl+T'), 'table'),
       item('插入代码块', macKey('Cmd+Alt+C', 'CmdOrCtrl+Shift+K'), 'code'),
       item('插入公式块', macKey('Cmd+Alt+B', 'CmdOrCtrl+Shift+M'), 'math'),
+      { label: '代码工具', submenu: [
+        item('复制代码内容', null, 'code-copy-content'),
+        item('自动缩进选中代码', null, 'code-auto-indent-selected'),
+        item('自动缩进整段代码', null, 'code-auto-indent-whole')
+      ] },
       item('插入图表', 'CmdOrCtrl+Alt+D', 'diagram'),
       item('插入文内目录', null, 'toc'),
       item('引用', macKey('Cmd+Alt+Q', 'CmdOrCtrl+Shift+Q'), 'quote'),
@@ -592,12 +749,65 @@ function menuTemplate() {
       item('任务列表', null, 'task'),
       item('增加缩进', 'CmdOrCtrl+]', 'indent'), item('减少缩进', 'CmdOrCtrl+[', 'outdent'),
       item('插入图片…', macKey('Cmd+Ctrl+I', 'CmdOrCtrl+Shift+I'), 'image'),
-      item('设置文档图片根目录…', null, 'image-root')
+      item('设置文档图片根目录…', null, 'image-root'),
+      item('插入段落上方', null, 'insert-paragraph-before'), item('插入段落下方', null, 'insert-paragraph-after'),
+      item('链接引用', null, 'link-reference'), item('脚注', null, 'footnote'),
+      item('水平分割线', null, 'horizontal-rule'), item('内容目录', null, 'toc'), item('YAML Front Matter', null, 'yaml-front-matter'),
+      { label: '表格', submenu: [
+        item('插入表格', null, 'table'),
+        item('上方插入行', null, 'table-row-above'), item('下方插入行', null, 'table-row-below'),
+        item('删除行', null, 'table-row-delete'),
+        item('左侧插入列', null, 'table-col-before'), item('右侧插入列', null, 'table-col-after'),
+        item('删除列', null, 'table-col-delete'),
+        item('向上移动表格行', null, 'table-row-up'), item('向下移动表格行', null, 'table-row-down'),
+        item('向左移动表格列', null, 'table-col-left'), item('向右移动表格列', null, 'table-col-right'),
+        { type: 'separator' },
+        item('复制表格', null, 'table-copy'), item('格式化表格源码', null, 'table-prettify'), item('删除表格', null, 'table-delete')
+      ] },
+      { label: '警告框', submenu: [
+        item('提醒内容', null, 'alert-note'), item('建议内容', null, 'alert-tip'),
+        item('重要内容', null, 'alert-important'), item('警告内容', null, 'alert-warning'), item('注意内容', null, 'alert-caution')
+      ] },
+      { label: '任务状态', submenu: [
+        item('切换任务状态', null, 'task-toggle'), item('标记为已完成', null, 'task-complete'), item('标记为未完成', null, 'task-incomplete')
+      ] }
     ] },
     { label: '格式', submenu: [
       item('粗体', 'CmdOrCtrl+B', 'bold'), item('斜体', 'CmdOrCtrl+I', 'italic'),
       item('下划线', 'CmdOrCtrl+U', 'underline'), item('链接', 'CmdOrCtrl+K', 'link'),
-      item('行内代码', null, 'inline-code'), item('删除线', null, 'strike'),
+      item('行内代码', null, 'inline-code'), item('内联公式', null, 'inline-math'),
+      item('删除线', null, 'strike'), item('高亮', null, 'highlight'),
+      item('上标', null, 'superscript'), item('下标', null, 'subscript'), item('注释', null, 'comment'),
+      { label: '链接操作', submenu: [
+        item('打开链接', null, 'open-link'), item('复制链接地址', null, 'copy-link-address')
+      ] },
+      { label: '图像', submenu: [
+        item('插入图片', null, 'image'),
+        item('插入本地图片…', null, 'image-multi'),
+        item('插入网络图片…', null, 'image-insert-online'),
+        { type: 'separator' },
+        item('上传图片', null, 'image-upload'),
+        item('上传所有本地图片', null, 'image-upload-all'),
+        item('打开图片位置', null, 'image-reveal'),
+        item('转换图片语法', null, 'image-switch-syntax'),
+        { label: '缩放图片', submenu: [
+          ...[25, 50, 75, 100, 125, 150, 200].map(percent => payloadItem(`${percent}%`, 'image-zoom', percent)),
+          { type: 'separator' },
+          payloadItem('自定义…', 'image-zoom', 'custom')
+        ] },
+        item('删除图片文件', null, 'image-delete'),
+        item('复制图片到…', null, 'image-copy-to'),
+        item('重命名 / 移动图片到…', null, 'image-move-to'),
+        { type: 'separator' },
+        item('复制所有图片到…', null, 'image-copy-all'),
+        item('移动所有图片到…', null, 'image-move-all'),
+        item('重新加载所有图片', null, 'image-reload-all'),
+        { type: 'separator' },
+        { label: '当插入本地图片时…', click: () => command('settings', 'image') },
+        item('设置图片根目录…', null, 'image-root'),
+        { label: '全局图片设置…', click: () => command('settings', 'image') }
+      ] },
+      item('复制代码块内容', null, 'code-copy-content'),
       item('清除格式', null, 'clear-format')
     ] },
     { label: '视图', submenu: [
@@ -607,10 +817,29 @@ function menuTemplate() {
       item('文章列表面板', null, 'panel-articles'),
       item('切换布局（简洁写作 / 完整工作台）', null, 'toggle-ui'),
       item('专注模式', 'F8', 'focus'), item('打字机模式', 'F9', 'typewriter'), item('切换主题', null, 'theme'),
+      item('只读模式', null, 'read-only'), item('保持窗口在最前端', null, 'always-on-top'),
+      item('显示／隐藏状态栏', null, 'status-bar'),
+      { label: '显示标签栏', type: 'checkbox', checked: preferences.showTabs !== false, click: () => command('toggle-tab-bar') },
+      { label: '工具栏', type: 'checkbox', checked: preferences.showEditorToolbar === true, click: () => command('toggle-editor-toolbar') },
+      item('切换字数统计浮窗', null, 'word-count-popover'),
+      item('切换大纲浮窗', null, 'outline-popover'),
       { type: 'separator' },
       item('实际大小', 'CmdOrCtrl+Shift+0', 'zoom-reset'),
       item('放大', 'CmdOrCtrl+Shift+=', 'zoom-in'), item('缩小', 'CmdOrCtrl+Shift+-', 'zoom-out'),
       { role: 'togglefullscreen', label: '全屏' }, ...(!app.isPackaged ? [{ role: 'toggleDevTools', label: '开发者工具' }] : [])
+    ] },
+    { label: '主题', submenu: [
+      ...BUILTIN_THEME_NAMES.map((id, index) => ({
+        label: ['Github', 'Gothic', 'Newsprint', 'Night', 'Pixyll', 'Whitey'][index],
+        click: () => command('set-theme', `builtin:${id}`)
+      })),
+      { type: 'separator' },
+      item('跟随系统', null, 'theme-system'),
+      item('浅色', null, 'theme-light'),
+      item('深色', null, 'theme-dark'),
+      item('纸张', null, 'theme-sepia'),
+      { type: 'separator' },
+      item('打开主题文件夹…', null, 'themes-folder')
     ] },
     { label: '窗口', submenu: [
       { role: 'minimize', label: '最小化' },
@@ -620,14 +849,46 @@ function menuTemplate() {
       // convention (Cmd+`) for the forward direction.
       item('下一个文档', macKey('Cmd+`', 'Ctrl+Tab'), 'next-document'),
       item('上一个文档', 'Ctrl+Shift+Tab', 'previous-document'),
+      { type: 'separator' },
+      item('移到新窗口', null, 'move-tab-to-new-window'),
+      item('合并所有窗口', null, 'merge-all-windows'),
       ...(mac ? [{ type: 'separator' }, { role: 'front', label: '全部置于前台' }] : [])
     ] },
-    { label: '帮助', submenu: [item('使用说明', null, 'help'), { label: '查看恢复文件', click: () => shell.openPath(store.recoveryDirectory) }] }
+    { label: '帮助', submenu: [
+      item('使用说明', null, 'help'),
+      payloadItem('更新内容', 'help-topic', 'whats-new'),
+      payloadItem('快速入门', 'help-topic', 'quick-start'),
+      payloadItem('Markdown 语法参考', 'help-topic', 'markdown-reference'),
+      payloadItem('安装与使用 Pandoc', 'help-topic', 'pandoc'),
+      payloadItem('自定义主题', 'help-topic', 'custom-themes'),
+      payloadItem('在墨页中使用图片', 'help-topic', 'images'),
+      payloadItem('更新日志', 'help-topic', 'changelog'),
+      payloadItem('致谢', 'help-topic', 'credits'),
+      { label: '查看恢复文件', click: () => shell.openPath(store.recoveryDirectory) }
+    ] }
   ];
 }
 
+function effectiveUiLanguage() {
+  if (preferences.language === 'en') return 'en';
+  if (preferences.language === 'zh-Hans') return 'zh-Hans';
+  return /^zh/i.test(app.getLocale() || '') ? 'zh-Hans' : 'en';
+}
+function trMenu(label) {
+  if (effectiveUiLanguage() !== 'en' || typeof label !== 'string') return label;
+  return UI_EN[label] ?? label;
+}
+/** Translate native menu labels (and submenu labels) in place on a fresh copy. */
+function localizeMenuTemplate(items) {
+  return items.map(item => {
+    const copy = { ...item };
+    if (typeof copy.label === 'string') copy.label = trMenu(copy.label);
+    if (Array.isArray(copy.submenu)) copy.submenu = localizeMenuTemplate(copy.submenu);
+    return copy;
+  });
+}
 function installMenu() {
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate()));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(localizeMenuTemplate(menuTemplate())));
 }
 
 /**
@@ -638,14 +899,37 @@ function installMenu() {
 function recentMenuTemplate() {
   const files = workspace.files();
   const folders = workspace.folders();
-  const entries = files.length
-    ? files.map(file => ({ label: file.name, toolTip: file.path, click: () => command('open-recent', { path: file.path }) }))
-    : [{ label: '暂无最近打开的文件', enabled: false }];
+  const pinned = normalizePinnedFolders(preferences.pinnedFolders);
+  const entries = [];
+  if (pinned.length) {
+    entries.push({ label: '固定的文件夹', enabled: false });
+    entries.push(...pinned.map(folder => ({
+      label: `★ ${path.basename(folder) || folder}`,
+      toolTip: folder,
+      click: () => command('open-recent-folder', { path: folder })
+    })));
+    entries.push({ type: 'separator' });
+  }
+  if (files.length) {
+    entries.push(...files.map(file => ({ label: file.name, toolTip: file.path, click: () => command('open-recent', { path: file.path }) })));
+  } else {
+    entries.push({ label: '暂无最近打开的文件', enabled: false });
+  }
   if (folders.length) {
     entries.push({ type: 'separator' });
     entries.push(...folders.map(folder => ({ label: path.basename(folder) || folder, toolTip: folder, click: () => command('open-recent-folder', { path: folder }) })));
   }
+  const currentFolder = root;
+  const pinnedCurrent = !!currentFolder && pinned.some(entry => samePath(entry, currentFolder));
   entries.push({ type: 'separator' }, {
+    label: pinnedCurrent ? '取消固定当前文件夹' : '固定当前文件夹',
+    enabled: !!currentFolder,
+    click: () => {
+      togglePinnedFolder(currentFolder)
+        .then(result => { if (result) command('pinned-folders-changed', preferences.pinnedFolders); })
+        .catch(() => {});
+    }
+  }, {
     label: '清除记录',
     click: () => { workspace.clear().catch(() => {}); command('refresh-recent'); }
   });
@@ -667,7 +951,7 @@ function withoutAccelerators(entries) {
 function showAppMenu(point) {
   const target = win;
   if (!target || target.isDestroyed()) return false;
-  const menu = Menu.buildFromTemplate(withoutAccelerators(menuTemplate()));
+  const menu = Menu.buildFromTemplate(localizeMenuTemplate(withoutAccelerators(menuTemplate())));
   menu.popup({
     window: target,
     x: Math.max(0, Math.round(Number(point?.x) || 0)),
@@ -696,17 +980,22 @@ function suggestedSaveName(value) {
     if (Buffer.byteLength(name + character) > 200) break;
     name += character;
   }
-  const fullName = name && (name + '.md');
+  const fullName = name && `${name}.${defaultExtension()}`;
   return fullName && validateEntryName(fullName).ok ? fullName : null;
 }
 
 async function selectSave(doc) {
-  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: doc.path || doc.suggestedName || doc.name, filters });
+  let defaultPath = doc.path || doc.suggestedName || doc.name || '未命名.md';
+  if (!doc.path) {
+    const extension = defaultExtension();
+    defaultPath = defaultPath.replace(/\.[^.\/\\]+$/, `.${extension}`);
+  }
+  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath, filters: markdownFilters() });
   return canceled ? null : filePath;
 }
 async function chooseOpen(candidate) {
   if (!candidate) {
-    const result = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters });
+    const result = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: markdownFilters() });
     if (result.canceled) return [];
     const records = await Promise.all(result.filePaths.map(file => store.open(file)));
     // The last file is the one the renderer activates, so it decides which
@@ -726,9 +1015,11 @@ async function chooseOpen(candidate) {
 function rememberFile(record) {
   if (record?.path) {
     record.desk = desk.files.get(record.path);
-    workspace.recordFile(record.path);
-    refreshMenuSoon();
-    try { app.addRecentDocument(record.path); } catch { /* not supported on this platform */ }
+    if (preferences.recordRecent !== false) {
+      workspace.recordFile(record.path);
+      refreshMenuSoon();
+      try { app.addRecentDocument(record.path); } catch { /* not supported on this platform */ }
+    }
   }
   return record;
 }
@@ -740,6 +1031,29 @@ let menuRefreshTimer = null;
 function refreshMenuSoon() {
   clearTimeout(menuRefreshTimer);
   menuRefreshTimer = setTimeout(() => { try { installMenu(); } catch { /* no window yet */ } }, 250);
+}
+
+/** Pin / unpin a folder in 文件 → 最近打开 and persist the pin list. */
+async function togglePinnedFolder(candidate) {
+  if (typeof candidate !== 'string' || !candidate.trim()) throw new Error('请先打开文件夹。');
+  const resolved = await resolveLocalTarget(candidate.trim(), '不支持固定网络位置的文件夹。');
+  if (!resolved) throw new Error('该文件夹已不存在。');
+  const stat = await fs.stat(resolved);
+  if (!stat.isDirectory()) throw new Error('只能固定文件夹。');
+  const current = normalizePinnedFolders(preferences.pinnedFolders);
+  const index = current.findIndex(entry => samePath(entry, resolved));
+  let pinned = false;
+  if (index >= 0) {
+    current.splice(index, 1);
+  } else {
+    if (current.length >= PINNED_FOLDER_LIMIT) throw new Error(`最多固定 ${PINNED_FOLDER_LIMIT} 个文件夹。`);
+    current.unshift(resolved);
+    pinned = true;
+  }
+  preferences.pinnedFolders = normalizePinnedFolders(current);
+  await persistSettings();
+  installMenu();
+  return { pinned, folder: resolved, pinnedFolders: preferences.pinnedFolders };
 }
 
 /**
@@ -802,6 +1116,26 @@ async function moveDocumentFile(doc, target) {
   return saveDocumentFile(doc, target, original => shell.trashItem(original));
 }
 
+/** Copy one document's current text into another window's store. */
+async function cloneDocumentIntoStore(sourceDoc, targetStore) {
+  let record;
+  if (sourceDoc.path) {
+    try { record = await targetStore.open(sourceDoc.path); }
+    catch { record = null; }
+    if (record) {
+      if (sourceDoc.content !== record.content) record = await targetStore.update(record.id, sourceDoc.content);
+    } else {
+      record = targetStore.create(sourceDoc.content, null, { name: sourceDoc.name, dirty: true });
+    }
+  } else {
+    record = targetStore.create(sourceDoc.content, null, { name: sourceDoc.name, dirty: !!sourceDoc.dirty });
+    await targetStore.carryUnsavedAssets(sourceDoc.id, record.id).catch(() => {});
+  }
+  const internal = targetStore.get(record.id);
+  if (sourceDoc.suggestedName) internal.suggestedName = sourceDoc.suggestedName;
+  return targetStore.public(internal);
+}
+
 async function saveDocumentFile(doc, target, moveSource) {
   suppressed.add(doc.id);
   try {
@@ -854,10 +1188,10 @@ async function sidecarPaths(source, target, directory, keys) {
  */
 async function trashDocumentFor(doc) {
   if (!doc.path) return false;
-  const message = doc.dirty ? `“${doc.name}”有未保存的修改，仍要移到${TRASH_NAME}？` : `将“${doc.name}”移到${TRASH_NAME}？`;
+  const message = mainTr(doc.dirty ? `“${doc.name}”有未保存的修改，仍要移到${TRASH_NAME}？` : `将“${doc.name}”移到${TRASH_NAME}？`);
   const { response } = await dialog.showMessageBox(win, {
-    message, detail: doc.dirty ? '当前内容会保留为一个未保存的文档，可以继续编辑或另存为。' : '尚未保存的内容会保留在恢复目录中。',
-    buttons: ['取消', `移到${TRASH_NAME}`], defaultId: 0, cancelId: 0
+    message, detail: mainTr(doc.dirty ? '当前内容会保留为一个未保存的文档，可以继续编辑或另存为。' : '尚未保存的内容会保留在恢复目录中。'),
+    buttons: [mainTr('取消'), mainTr(`移到${TRASH_NAME}`)], defaultId: 0, cancelId: 0
   });
   if (response !== 1) return false;
   await shell.trashItem(doc.path);
@@ -873,12 +1207,56 @@ const EXPORT_FORMATS = Object.freeze({
   png: { extension: 'png', label: 'PNG' },
   pdf: { extension: 'pdf', label: 'PDF' },
   zip: { extension: 'zip', label: 'Markdown 原稿与图片' },
-  docx: { extension: 'docx', label: 'DOCX' },
-  odt: { extension: 'odt', label: 'ODT' },
-  epub: { extension: 'epub', label: 'EPUB' },
-  tex: { extension: 'tex', label: 'LaTeX' },
-  rst: { extension: 'rst', label: 'reStructuredText' }
+  docx: { extension: 'docx', label: 'Word (.docx)', target: 'docx' },
+  odt: { extension: 'odt', label: 'OpenOffice', target: 'odt' },
+  epub: { extension: 'epub', label: 'EPUB', target: 'epub' },
+  tex: { extension: 'tex', label: 'LaTeX', target: 'latex' },
+  rst: { extension: 'rst', label: 'reStructuredText', target: 'rst' },
+  rtf: { extension: 'rtf', label: 'RTF', target: 'rtf' },
+  mediawiki: { extension: 'wiki', label: 'MediaWiki', target: 'mediawiki' },
+  textile: { extension: 'textile', label: 'Textile', target: 'textile' },
+  opml: { extension: 'opml', label: 'OPML', target: 'opml' },
+  custom: { extension: 'txt', label: '自定义命令' }
 });
+
+/** Append a profile's raw HTML fragments to a generated export document. */
+function applyHtmlExtras(html, profile) {
+  if (!profile) return html;
+  let output = String(html);
+  if (profile.appendHead) {
+    if (/<\/head>/i.test(output)) output = output.replace(/<\/head>/i, match => `${profile.appendHead}${match}`);
+    else if (/<body\b/i.test(output)) output = output.replace(/<body\b/i, match => `${profile.appendHead}${match}`);
+    else output += profile.appendHead;
+  }
+  if (profile.appendBody) {
+    if (/<\/body>/i.test(output)) output = output.replace(/<\/body>/i, match => `${profile.appendBody}${match}`);
+    else if (/<\/html>/i.test(output)) output = output.replace(/<\/html>/i, match => `${profile.appendBody}${match}`);
+    else output += profile.appendBody;
+  }
+  return output;
+}
+
+/** A profile supplied directly or by id; invalid / missing ids resolve to null. */
+function resolveExportProfile(request) {
+  if (request?.profile && typeof request.profile === 'object' && !Array.isArray(request.profile)) {
+    const direct = normalizeExportProfile(request.profile);
+    if (direct) return direct;
+  }
+  const id = typeof request?.profileId === 'string' ? request.profileId : '';
+  if (!id) return null;
+  const profiles = Array.isArray(preferences.exportProfiles) ? preferences.exportProfiles : [];
+  const stored = profiles.find(entry => entry && entry.id === id);
+  return stored ? normalizeExportProfile(stored) : null;
+}
+
+/** Resolve profile afterExport( inherit | none | reveal | open ) against the global preference. */
+function exportAfterAction(profile) {
+  const choice = profile && profile.afterExport && profile.afterExport !== 'inherit' ? profile.afterExport : null;
+  if (choice) return choice === 'reveal' || choice === 'open' ? choice : 'none';
+  if (preferences.afterExport === 'open-location') return 'reveal';
+  if (preferences.afterExport === 'open-file') return 'open';
+  return 'none';
+}
 
 /** A save-dialog file name cannot carry a path or a Windows-invalid character. */
 function exportFileName(name, extension) {
@@ -1096,10 +1474,16 @@ function registerHandlers() {
   handle('deskFlag', (id, flag, value) => desk.flag(store.get(id), flag, value));
   handle('resumeDraft', id => desk.resume(store, id));
   handle('bootstrap', async () => {
+    const context = contextStorage.getStore() || primary;
+    if (context.pendingReady) {
+      try { await context.pendingReady; } catch { /* a failed preparation leaves a normal window */ }
+      context.pendingReady = null;
+    }
+    const pendingRecords = Array.isArray(context.pendingRecords) ? context.pendingRecords : [];
+    context.pendingRecords = null;
     // The first window also collects recovery files left by secondary windows
     // from a previous crashed session. Live secondary windows keep separate
     // directories, so their active recovery records are never stolen.
-    const context = contextStorage.getStore() || primary;
     const recovered = await store.recoverAll(store === primary?.store, {
       isDocumentOpen: id => liveContexts().some(context => context.store !== store && context.store.documents.has(id))
     });
@@ -1107,19 +1491,31 @@ function registerHandlers() {
     // window only, and never for a file whose unsaved draft was just recovered
     // (the recovery copy takes priority and the file must not open twice).
     let restored = { folder: null, entries: null, active: null };
-    if (preferences.restoreSession && context === primary) {
+    const launchMode = preferences.onLaunch || 'restore-all';
+    if (launchMode === 'custom-folder' && context === primary && preferences.launchFolder) {
+      const custom = await resolveLocalTarget(preferences.launchFolder, '启动目录不可用。').catch(() => null);
+      if (custom && (await fs.stat(custom).catch(() => null))?.isDirectory()) {
+        const entries = await listMarkdown(custom, listOptions()).catch(() => []);
+        commitFolder(custom);
+        restored.folder = custom;
+        restored.entries = entries;
+      }
+    }
+    if (preferences.restoreSession && launchMode !== 'new-file' && launchMode !== 'custom-folder' && context === primary) {
       const session = await workspace.restorableSession();
       if (session.folder) {
         root = session.folder;
         restored.folder = session.folder;
-        restored.entries = await listMarkdown(session.folder).catch(() => []);
+        restored.entries = await listMarkdown(session.folder, listOptions()).catch(() => []);
       }
       restored.documents = [];
-      for (const file of session.files) {
-        if (store.recoveredPaths?.has(file)) continue;
-        try { restored.documents.push(rememberFile(await store.open(file))); } catch { /* silently skip a vanished file */ }
+      if (launchMode !== 'restore-folder') {
+        for (const file of session.files) {
+          if (store.recoveredPaths?.has(file)) continue;
+          try { restored.documents.push(rememberFile(await store.open(file))); } catch { /* silently skip a vanished file */ }
+        }
+        restored.active = session.active;
       }
-      restored.active = session.active;
     }
     const opened = [];
     for (const file of pendingFiles.splice(0)) { try { opened.push(rememberFile(await store.open(file))); } catch {} }
@@ -1130,14 +1526,14 @@ function registerHandlers() {
     const adopted = await adoptParentFolder(opened.at(-1));
     if (adopted) context.pendingFolder = null;
     return {
-      secondary: context !== primary, documents: [...recovered, ...(restored.documents || []), ...opened], preferences, platform: process.platform, recoveryCount: recovered.length,
+      secondary: context !== primary, documents: [...recovered, ...(restored.documents || []), ...opened, ...pendingRecords], preferences, platform: process.platform, recoveryCount: recovered.length,
       // A document named on the command line / by a double click is activated
       // after the session has been restored.
       session: {
         path: adopted?.path || restored.folder,
         name: adopted?.name || (restored.folder ? path.basename(restored.folder) : null),
         entries: adopted?.entries || restored.entries,
-        activePath: opened.at(-1)?.path || restored.active || null
+        activePath: opened.at(-1)?.path || restored.active || pendingRecords.at(-1)?.path || null
       },
       // The renderer sizes the topbar and keeps its controls clear of the
       // native window buttons (Windows / Linux overlay) or the traffic lights.
@@ -1153,10 +1549,31 @@ function registerHandlers() {
     // The welcome page is created by the renderer with its own title and as an
     // unmodified document, so closing it never asks to save.
     const safeName = typeof name === 'string' && name.trim() && name.length <= 200 ? name.trim() : null;
-    return store.create(content || '', null, safeName ? { name: safeName, dirty: false } : {});
+    return store.create(content || '', null, { name: safeName || untitledName(), dirty: false });
   });
   handle('openDocument', chooseOpen);
   handle('openPath', file => openPath(file));
+  handle('pathKind', async candidate => {
+    const resolved = await resolveLocalTarget(candidate, '不支持网络位置的路径。');
+    if (!resolved) return { kind: 'missing', path: String(candidate || '') };
+    const stat = await fs.stat(resolved);
+    return { kind: stat.isDirectory() ? 'folder' : stat.isFile() ? 'file' : 'other', path: resolved };
+  });
+  // Markerdown link inserted for a file/folder dropped with the "insert link"
+  // behaviour. Relative destinations follow the document's own directory.
+  handle('dropLink', (id, target, kind) => {
+    const doc = id ? store.get(id) : null;
+    const resolved = typeof target === 'string' ? target : '';
+    if (!resolved) throw new Error('路径无效。');
+    if (isNetworkPath(resolved)) throw new Error('不支持网络位置的路径。');
+    const base = doc?.path ? path.dirname(doc.path) : null;
+    let ref = base ? path.relative(base, resolved).split(path.sep).join('/') : resolved.split(path.sep).join('/');
+    if (!ref) ref = path.basename(resolved);
+    if (kind === 'folder' && !ref.endsWith('/')) ref += '/';
+    const destination = /[\s()<>]/.test(ref) && !/^<.*>$/.test(ref) ? `<${ref.replace(/>/g, '%3E')}>` : ref;
+    const name = path.basename(resolved.replace(/[\/\\]+$/, '')) || resolved;
+    return `[${name.replace(/([\[\]\\])/g, '\\$1')}](${destination})`;
+  });
   handle('openFolder', async () => {
     const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     if (result.canceled) return null;
@@ -1320,9 +1737,9 @@ function registerHandlers() {
     }
     const stat = await fs.stat(resolved);
     const { response } = await dialog.showMessageBox(win, {
-      message: `将“${path.basename(resolved)}”移到${TRASH_NAME}？`,
-      detail: stat.isDirectory() ? '文件夹及其中的内容都会移到' + TRASH_NAME + '。' : '可以稍后从' + TRASH_NAME + '恢复。',
-      buttons: ['取消', `移到${TRASH_NAME}`], defaultId: 0, cancelId: 0
+      message: mainTr(`将“${path.basename(resolved)}”移到${TRASH_NAME}？`),
+      detail: mainTr(stat.isDirectory() ? '文件夹及其中的内容都会移到' + TRASH_NAME + '。' : '可以稍后从' + TRASH_NAME + '恢复。'),
+      buttons: [mainTr('取消'), mainTr(`移到${TRASH_NAME}`)], defaultId: 0, cancelId: 0
     });
     if (response !== 1) return null;
     await shell.trashItem(resolved);
@@ -1348,7 +1765,7 @@ function registerHandlers() {
   handle('fileMenu', (target, isDirectory) => new Promise(resolve => {
     let picked = null;
     const choose = action => () => { picked = { action, path: target, isDirectory: !!isDirectory }; };
-    const menu = Menu.buildFromTemplate([
+    const menu = Menu.buildFromTemplate(localizeMenuTemplate([
       { label: '新建文件…', click: choose('new-file') },
       { label: '新建文件夹…', click: choose('new-folder') },
       { type: 'separator' },
@@ -1358,7 +1775,7 @@ function registerHandlers() {
       { type: 'separator' },
       { label: `移到${TRASH_NAME}`, click: choose('trash') },
       { label: '刷新文件树', click: choose('refresh') }
-    ]);
+    ]));
     menu.popup({ window: win, callback: () => resolve(picked) });
   }));
   // ── Local document links ──
@@ -1377,8 +1794,8 @@ function registerHandlers() {
     if (!stat.isFile()) throw new Error('出于安全考虑，不能从文档中打开可执行文件。');
     if (isExecutableExtension(resolved)) throw new Error('出于安全考虑，不能从文档中打开可执行文件。');
     const { response } = await dialog.showMessageBox(win, {
-      message: `用系统默认程序打开“${path.basename(resolved)}”？`,
-      detail: resolved, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0
+      message: mainTr(`用系统默认程序打开“${path.basename(resolved)}”？`),
+      detail: resolved, buttons: [mainTr('取消'), mainTr('打开')], defaultId: 0, cancelId: 0
     });
     if (response !== 1) return false;
     const error = await shell.openPath(resolved);
@@ -1403,12 +1820,12 @@ function registerHandlers() {
     const doc = store.get(id);
     const warnings = [];
     const canPark = !doc.path && !doc.sourcePath && doc.dirty && !doc.writingNoteTransfers?.length;
-    if (park || (canPark && context.quitting && preferences.keepDrafts && doc.name === '未命名.md' && !doc.recovered)) {
+    if (park || (canPark && context.quitting && preferences.keepDrafts && isUntitledDraftName(doc.name) && !doc.recovered)) {
       return desk.park(store, id);
     }
     let persistAnchors = !doc.dirty;
     if (doc.dirty) {
-      const result = await dialog.showMessageBox(win, { type: 'question', message: `保存“${doc.path ? doc.name : doc.suggestedName || doc.name}”的更改？`, buttons: ['保存', '取消', '不保存', ...(canPark ? ['放入草稿箱'] : [])], defaultId: 0, cancelId: 1 });
+      const result = await dialog.showMessageBox(win, { type: 'question', message: mainTr(`保存“${doc.path ? doc.name : doc.suggestedName || doc.name}”的更改？`), buttons: [mainTr('保存'), mainTr('取消'), mainTr('不保存'), ...(canPark ? [mainTr('放入草稿箱')] : [])], defaultId: 0, cancelId: 1 });
       if (result.response === 3 && canPark) return desk.park(store, id);
       if (result.response === 1) return false;
       if (result.response === 0) {
@@ -1437,12 +1854,252 @@ function registerHandlers() {
     if (doc.path && context && !context.quitting) context.recentlyClosed.push(doc.path);
     return includePath ? { path: doc.path, ...(warnings.length ? { warnings } : {}) } : true;
   });
+  handle('duplicateDocument', async id => {
+    const doc = store.get(id);
+    if (!doc.path) {
+      const record = store.create(doc.content, null, { name: doc.name, dirty: !!doc.dirty });
+      const internal = store.get(record.id);
+      if (doc.suggestedName) internal.suggestedName = doc.suggestedName;
+      await store.carryUnsavedAssets(id, record.id).catch(() => {});
+      return store.public(internal);
+    }
+    const directory = path.dirname(doc.path);
+    const extension = path.extname(doc.path);
+    const stem = path.basename(doc.path, extension) || 'document';
+    let target = null;
+    for (let index = 1; index < 10000; index++) {
+      const suffix = index === 1 ? ' 副本' : ` 副本 ${index}`;
+      const candidate = path.join(directory, `${stem}${suffix}${extension}`);
+      if (!(await fs.stat(candidate).then(() => true).catch(() => false))) { target = candidate; break; }
+    }
+    if (!target) throw new Error('找不到可用的副本文件名。');
+    await atomicWrite(target, doc.content);
+    return rememberFile(await store.open(target));
+  });
+  handle('moveDocumentTo', async id => {
+    const doc = store.get(id);
+    if (!doc.path) throw new Error('请先保存文档。');
+    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: mainTr('移动到…') });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const directory = await resolveLocalTarget(result.filePaths[0], '不支持移动到网络位置。');
+    if (!directory) throw new Error('目标文件夹不存在。');
+    if (!(await fs.stat(directory)).isDirectory()) throw new Error('请选择文件夹作为移动目标。');
+    const target = path.join(directory, doc.name);
+    if (path.resolve(target) === path.resolve(doc.path)) return null;
+    if (await fs.stat(target).then(() => true).catch(() => false)) throw new Error(`“${doc.name}”已存在于目标文件夹。`);
+    return moveDocumentFile(doc, target);
+  });
+  handle('fileInfo', async id => {
+    const doc = store.get(id);
+    const statistics = contentStatistics(doc.content);
+    let size = Buffer.byteLength(doc.content, 'utf8');
+    let created = null, modified = null;
+    if (doc.path) {
+      try {
+        const stat = await fs.stat(doc.path);
+        size = stat.size;
+        created = stat.birthtimeMs || stat.ctimeMs || null;
+        modified = stat.mtimeMs || null;
+      } catch { /* file may have been removed after opening */ }
+    }
+    return {
+      id, path: doc.path || null, filePath: doc.path || null, name: doc.name, suggestedName: doc.suggestedName || null,
+      saved: !!doc.path, dirty: !!doc.dirty, size,
+      encoding: doc.encoding || 'UTF-8',
+      lineEnding: doc.content.includes('\r\n') ? 'CRLF' : 'LF',
+      statistics, created, modified, createdAt: created, modifiedAt: modified,
+      words: statistics.words, characters: statistics.characters, lines: statistics.lines, paragraphs: statistics.paragraphs
+    };
+  });
+  handle('revealInTree', async id => {
+    const doc = store.get(id);
+    if (!doc.path) throw new Error('请先保存文档。');
+    const canonicalPath = await fs.realpath(doc.path).catch(() => doc.path);
+    if (!root || !(inside(root, canonicalPath) || inside(root, doc.path))) {
+      const parent = path.dirname(canonicalPath);
+      const resolved = await resolveLocalTarget(parent, '不支持打开网络位置的文件夹。');
+      if (!resolved) throw new Error('文件所在文件夹已不存在。');
+      const ticket = beginFolderChoice();
+      const info = await selectFolder(resolved, ticket);
+      if (!info) return null;
+      return { folder: info, path: canonicalPath, changed: true, originalPath: doc.path };
+    }
+    const info = await currentFolderInfo();
+    return { folder: info, path: canonicalPath, changed: false, originalPath: doc.path };
+  });
+  handle('reopenWithEncoding', async (id, encoding) => {
+    const doc = store.get(id);
+    if (!doc.path) throw new Error('文档尚未保存到文件。');
+    const canonical = canonicalEncoding(encoding);
+    if (!canonical) throw new Error('不支持的文本编码。');
+    const bytes = await fs.readFile(doc.path);
+    const decoded = decodeWithEncoding(bytes, encoding);
+    return store.serial(id, async () => {
+      const target = store.get(id);
+      const changed = target.dirty && target.content !== decoded.text;
+      const discarded = changed ? await store.discard(target) : null;
+      Object.assign(target, {
+        content: decoded.text, savedContent: decoded.text, version: digest(bytes), dirty: false, encoding: decoded.encoding
+      });
+      if (!(changed && !target.content.isWellFormed())) await store.recover(target);
+      notified.delete(id);
+      (contextStorage.getStore() || primary)?.misses.delete(id);
+      return { ...store.public(target), discarded };
+    });
+  });
+  handle('copyImageContent', async (id, src, imageRoot) => {
+    const doc = store.get(id);
+    const image = nativeImage.createFromBuffer(await fs.readFile(await resolveAsset(doc, src, imageRoot)));
+    if (image.isEmpty()) throw new Error('无法读取该图片。');
+    if (typeof clipboard.writeImage === 'function') {
+      try { await clipboard.writeImage(image); return true; } catch { /* fall back to PNG clipboard item */ }
+    }
+    await writePngClipboard(image.toPNG());
+    return true;
+  });
+  handle('readClipboardPayload', async () => {
+    let text = '';
+    let html = '';
+    try { text = (await clipboard.readText()) || ''; } catch { /* ignore */ }
+    try { if (typeof clipboard.readHTML === 'function') html = (await clipboard.readHTML()) || ''; } catch { /* no HTML flavour */ }
+    if (!html && typeof clipboard.read === 'function') {
+      try {
+        const raw = await clipboard.read();
+        const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+        for (const item of items) {
+          const types = Array.isArray(item?.types) ? item.types : [];
+          if (!text && types.includes('text/plain')) {
+            try {
+              const value = await item.getType('text/plain');
+              text = typeof value === 'string' ? value : value?.text ? await value.text() : String(value);
+            } catch { /* ignore this flavour */ }
+          }
+          if (types.includes('text/html')) {
+            try {
+              const value = await item.getType('text/html');
+              html = typeof value === 'string' ? value : value?.text ? await value.text() : String(value);
+            } catch { /* ignore this flavour */ }
+          }
+        }
+      } catch { /* clipboard unavailable */ }
+    }
+    return { text, html };
+  });
+  handle('moveTabToNewWindow', async (id, closeSource = false) => {
+    const sourceContext = contextStorage.getStore() || primary;
+    const sourceDoc = store.get(id);
+    const target = createWindow({
+      show: false,
+      prepare: async context => {
+        const record = await cloneDocumentIntoStore(sourceDoc, context.store);
+        context.pendingRecords = [rememberFile(record)];
+        if (closeSource) {
+          await sourceContext.store.close(id);
+          await removeUnsavedAssets(id);
+          notified.delete(id);
+          sourceContext.misses.delete(id);
+        }
+        return record;
+      }
+    });
+    const targetContext = contexts.get(target.webContents.id);
+    try {
+      await targetContext.pendingReady;
+    } catch (error) {
+      if (!target.isDestroyed()) target.destroy();
+      throw error;
+    }
+    if (!target.isDestroyed()) {
+      target.show();
+      target.focus();
+    }
+    return { moved: true, record: targetContext.pendingRecords?.[0] || null };
+  });
+  handle('mergeAllWindows', async () => {
+    const targetContext = contextStorage.getStore() || primary;
+    const added = [];
+    for (const other of liveContexts()) {
+      if (!targetContext || other === targetContext || other.win.isDestroyed()) continue;
+      const sourceDocuments = [...other.store.documents.values()];
+      for (const sourceDoc of sourceDocuments) {
+        if (!sourceDoc.path && !sourceDoc.content) continue;
+        // A secondary window opens on the built-in welcome example; it is not a
+        // document the user asked to merge into another window.
+        if (!sourceDoc.path && !sourceDoc.dirty && sourceDoc.name === '欢迎使用.md') continue;
+        if (sourceDoc.path) {
+          const existing = [...targetContext.store.documents.values()].find(doc => doc.path === sourceDoc.path);
+          if (existing) {
+            if (sourceDoc.dirty && sourceDoc.content !== existing.content) {
+              const updated = await targetContext.store.update(existing.id, sourceDoc.content);
+              added.push({ ...updated, replaceContent: true });
+            }
+            continue;
+          }
+        }
+        const record = await cloneDocumentIntoStore(sourceDoc, targetContext.store);
+        rememberFile(record);
+        added.push(record);
+      }
+      for (const sourceDoc of sourceDocuments) await other.store.close(sourceDoc.id).catch(() => {});
+      for (const sourceDoc of sourceDocuments) await removeUnsavedAssets(sourceDoc.id).catch(() => {});
+      other.allowClose = true;
+      if (!other.win.isDestroyed()) other.win.close();
+    }
+    return added;
+  });
   handle('settings', async patch => {
-    if (!patch) return preferences;
+    if (!patch) {
+      await settingsWrite.catch(() => {});
+      return preferences;
+    }
     for (const [key, value] of Object.entries(patch)) {
       if (!(key in preferences) || typeof value !== typeof preferences[key]) continue;
-      if (key === 'theme' && !['system', 'light', 'dark', 'sepia'].includes(value) && !(typeof value === 'string' && value.startsWith('custom:') && safeName(value.slice(7)) && value.endsWith('.css'))) continue;
+      if (key === 'firstLineIndent' || key === 'indentFirstLine') {
+        if (typeof value !== 'boolean') continue;
+        preferences.firstLineIndent = value;
+        preferences.indentFirstLine = value;
+        continue;
+      }
+      if (key === 'pandocPath') pandocCache = undefined;
+      if (key === 'theme' && !isThemeValue(value)) continue;
+      if (key === 'themeDark' && !isThemeValue(value)) continue;
       if (key === 'uiMode' && !['typora', 'workbench'].includes(value)) continue;
+      if (key === 'smartPunctuation' && !['input', 'render', 'off'].includes(value)) continue;
+      if (key === 'smartQuotesStyle' && !SMART_QUOTES_STYLES.includes(value)) continue;
+      if (key === 'defaultLineEnding' && !['lf', 'crlf'].includes(value)) continue;
+      if (key === 'imageInsertAction' && !['none', 'current', 'assets', 'document-assets', 'custom', 'upload'].includes(value)) continue;
+      if (key === 'imageQuality' && !['medium', 'high', 'best'].includes(value)) continue;
+      if (key === 'imageUploader' && !['none', 'picgo', 'piclist', 'custom'].includes(value)) continue;
+      if (key === 'defaultExportFolder' && !['auto', 'current', 'custom'].includes(value)) continue;
+      if (key === 'afterExport' && !['none', 'open-location', 'open-file'].includes(value)) continue;
+      if (key === 'onLaunch' && !['new-file', 'restore-folder', 'restore-all', 'custom-folder'].includes(value)) continue;
+      if (key === 'fileTreeFilter' && !['supported', 'markdown', 'custom'].includes(value)) continue;
+      if (key === 'fileTreePatterns') {
+        if (!Array.isArray(value) || value.length > 100) continue;
+        const patterns = [];
+        for (const item of value) {
+          if (typeof item !== 'string') continue;
+          const text = item.trim();
+          if (text && text.length <= 200 && !text.includes('\0')) patterns.push(text);
+        }
+        preferences.fileTreePatterns = [...new Set(patterns)];
+        continue;
+      }
+      if (key === 'dropBehavior' && !['open', 'insert-link', 'import'].includes(value)) continue;
+      if (key === 'defaultExtension' && !/^[a-z0-9]{1,12}$/i.test(value)) continue;
+      if (key === 'language' && !['system', 'zh-Hans', 'en'].includes(value)) continue;
+      if (key === 'fontSizeMode' && !['auto', 'custom'].includes(value)) continue;
+      if (key === 'indentSize' && (!Number.isInteger(value) || value < 1 || value > 8)) continue;
+      if ((key === 'pandocPath' || key === 'picgoPath') && (value.length > 4096 || value.includes('\0'))) continue;
+      if (key === 'pandocPath' || key === 'imageCustomFolder' || key === 'exportFolder') {
+        if (value.length > 4096 || value.includes('\0') || isNetworkPath(value)) continue;
+      }
+      if (key === 'imageUploadCommand' && (value.length > 4096 || value.includes('\0'))) continue;
+      if (key === 'launchFolder') {
+        if (value.length > 4096 || value.includes('\0') || isNetworkPath(value)) continue;
+        preferences.launchFolder = value.trim();
+        continue;
+      }
       if (key === 'fontSize' && (!Number.isFinite(value) || value < 12 || value > 30)) continue;
       if (key === 'lineWidth' && (!Number.isFinite(value) || value < 560 || value > 1100)) continue;
       if (key === 'sidebarWidth' && (!Number.isFinite(value) || value < 180 || value > 480)) continue;
@@ -1472,6 +2129,41 @@ function registerHandlers() {
         preferences.pdfPresets = normalizePdfPresets(value);
         continue;
       }
+      if (key === 'exportProfiles') {
+        preferences.exportProfiles = normalizeExportProfiles(value);
+        continue;
+      }
+      if (key === 'windowStyle') {
+        if (!['seamless', 'classic'].includes(value)) continue;
+        preferences.windowStyle = value;
+        continue;
+      }
+      if (key === 'pinnedFolders') {
+        preferences.pinnedFolders = normalizePinnedFolders(value);
+        continue;
+      }
+      if (key === 'customShortcuts') {
+        if (Array.isArray(value)) continue;
+        const shortcuts = {};
+        if (value && typeof value === 'object') {
+          const customizable = new Set(CUSTOMIZABLE_SHORTCUTS.map(entry => entry.id));
+          for (const [id, entry] of Object.entries(value)) {
+            if (!customizable.has(id) || typeof entry !== 'string') continue;
+            const normalized = normalizeAccelerator(entry);
+            if (normalized === null) throw new Error(`快捷键格式无效：${entry}`);
+            shortcuts[id] = normalized;
+          }
+        }
+        const conflicts = detectShortcutConflicts(shortcuts, MAC);
+        if (conflicts.length) {
+          const detail = conflicts
+            .map(conflict => `${conflict.labels.join(' 与 ')}（${conflict.accelerator}）`)
+            .join('；');
+          throw new Error(`快捷键冲突：${detail} 使用了相同的快捷键。`);
+        }
+        preferences.customShortcuts = shortcuts;
+        continue;
+      }
       if (key === 'windowBounds') {
         if (!value || typeof value !== 'object') continue;
         const bounds = {};
@@ -1482,11 +2174,35 @@ function registerHandlers() {
       }
       preferences[key] = value;
     }
-    if (patch.theme || patch.uiMode) {
+    if (patch.theme || patch.uiMode || patch.alwaysOnTop !== undefined) {
       const context = active();
       if (patch.uiMode) context.uiMode = preferences.uiMode;
       if (patch.theme) context.theme = preferences.theme;
+      if (patch.alwaysOnTop !== undefined) {
+        for (const live of liveContexts()) live.win.setAlwaysOnTop(!!preferences.alwaysOnTop);
+      }
       updateWindowMaterials(context);
+    }
+    if ('spellCheckWhileTyping' in patch) {
+      for (const live of liveContexts()) {
+        try { live.win.webContents.session.setSpellCheckerEnabled(!!preferences.spellCheckWhileTyping); } catch { /* ignore */ }
+      }
+    }
+    const menuPreferences = ['language', 'smartPunctuation', 'smartQuotes', 'smartDashes', 'remapPunctuation', 'spellCheckWhileTyping',
+      'firstLineIndent', 'indentFirstLine', 'visibleBreak', 'preserveSingleLineBreak', 'insertFinalNewLine', 'showTabs', 'showEditorToolbar'];
+    if (menuPreferences.some(key => patch[key] !== undefined) || patch.customShortcuts !== undefined || patch.pinnedFolders !== undefined) installMenu();
+    // Changing the file tree's filter/patterns or hidden-file preference
+    // resends the current folder's entries so the open sidebar updates at once.
+    if (['fileTreeFilter', 'fileTreePatterns', 'showHiddenFiles'].some(key => patch[key] !== undefined)) {
+      for (const live of liveContexts()) {
+        if (!live.root) continue;
+        const target = live.root;
+        listMarkdown(target, listOptions()).then(entries => {
+          if (live.root === target && !live.win.isDestroyed()) {
+            live.win.webContents.send('inkstone:folder-changed', { path: target, name: path.basename(target), entries });
+          }
+        }).catch(() => {});
+      }
     }
     await persistSettings();
     return preferences;
@@ -1496,7 +2212,7 @@ function registerHandlers() {
   // value to write into that document's `typora-root-url`, relative when the
   // document already has a save location so the pair can move together.
   handle('chooseImageRoot', async id => {
-    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: '选择图片根目录' });
+    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: mainTr('选择图片根目录') });
     if (result.canceled || !result.filePaths[0]) return null;
     const directory = await resolveLocalTarget(result.filePaths[0], '不支持选择网络位置作为图片根目录。');
     if (!directory) throw new Error('该文件夹不存在。');
@@ -1533,10 +2249,27 @@ function registerHandlers() {
     await fs.mkdir(themesDirectory(), { recursive: true });
     return (await fs.readdir(themesDirectory())).filter(name => name.endsWith('.css')).sort();
   });
-  handle('readTheme', async name => {
+  handle('lastExport', async () => {
+    const last = (contextStorage.getStore() || primary)?.lastExport;
+    return last ? { format: last.format, file: last.file, profileId: last.profileId || null } : null;
+  });
+  handle('shortcutDefinitions', () => CUSTOMIZABLE_SHORTCUTS.map(entry => ({
+    id: entry.id,
+    label: entry.label,
+    group: entry.group,
+    default: (MAC ? entry.defaultMac : entry.defaultOther) || ''
+  })));
+  handle('togglePinFolder', folderPath => togglePinnedFolder(folderPath || root));
+  handle('readTheme', async value => {
     // Typora compatibility is handled in one local-only loader: relative
     // imports and fonts/images are inlined, while network, UNC, absolute and
     // symlink escapes become an empty resource instead of reaching disk.
+    if (typeof value === 'string' && value.startsWith('builtin:')) {
+      const id = value.slice(8);
+      if (!BUILTIN_THEME_NAMES.includes(id)) throw new Error('内置主题无效。');
+      return readThemeCSS(`${id}.css`, BUILTIN_THEME_DIRECTORY);
+    }
+    const name = typeof value === 'string' && value.startsWith('custom:') ? value.slice(7) : value;
     return readThemeCSS(name, themesDirectory());
   });
   handle('openThemesFolder', async () => {
@@ -1662,7 +2395,7 @@ function registerHandlers() {
       for (const context of liveContexts()) {
         const target = context.root;
         if (!target) continue;
-        const entries = await listMarkdown(target).catch(() => null);
+        const entries = await listMarkdown(target, listOptions()).catch(() => null);
         if (!entries) continue;
         // The user opened another folder while this scan ran. The tree belongs
         // to a folder that is no longer current, so it must never become the
@@ -1677,34 +2410,217 @@ function registerHandlers() {
       }
     } finally { scanning = false; }
   }, 4000);
+  // ── Image insertion and tools (Typora Format → Image parity) ─────────────
+  // The reference written into Markdown for a local image file. Relative
+  // paths are preferred when the document is saved; `./` and URL escaping
+  // follow the Image preferences.
+  function imageReferenceFor(doc, file) {
+    const source = resourcePath(doc);
+    let ref = null;
+    if (source && preferences.imageRelativePath !== false) {
+      const relative = path.relative(path.dirname(source), file);
+      if (relative && !path.isAbsolute(relative)) {
+        ref = relative.split(path.sep).join('/');
+        if (preferences.imageDotSlash && !ref.startsWith('.')) ref = `./${ref}`;
+      }
+    }
+    if (!ref) ref = String(file).split(path.sep).join('/');
+    return escapeImageReference(ref);
+  }
+  function escapeImageReference(ref) {
+    if (!preferences.imageEscapeURL) return ref;
+    return String(ref).split('/').map(segment => ['', '.', '..'].includes(segment) ? segment : encodeURIComponent(segment)).join('/');
+  }
+  // Where an inserted image is stored, mirroring Typora's "When Insert" menu.
+  // Unsaved documents always use the temporary assets folder, which the first
+  // Save As migrates next to the document.
+  function imageInsertionDestination(doc) {
+    const source = resourcePath(doc);
+    const base = source ? path.dirname(source) : unsavedAssetsFor(doc.id);
+    const action = source ? (preferences.imageInsertAction || 'assets') : 'assets';
+    if (action === 'current') return { directory: base, prefix: '' };
+    if (action === 'document-assets') {
+      const folder = `${path.basename(source, path.extname(source))}.assets`;
+      return { directory: path.join(base, folder), prefix: folder };
+    }
+    if (action === 'custom' && source && typeof preferences.imageCustomFolder === 'string' && preferences.imageCustomFolder.trim()) {
+      const target = preferences.imageCustomFolder.trim().replace(/\$\{filename\}/g, path.basename(source, path.extname(source)));
+      const directory = path.isAbsolute(target) ? path.normalize(target) : path.resolve(base, target);
+      if (isNetworkPath(directory)) throw new Error('图片目标目录不能是网络位置。');
+      const relative = path.relative(base, directory);
+      return { directory, prefix: path.isAbsolute(relative) ? null : relative.split(path.sep).join('/') };
+    }
+    return { directory: path.join(base, 'assets'), prefix: 'assets' };
+  }
+  async function uploadStoredImage(doc, { bytes, extension, name, sourceFile }, local = true) {
+    const policy = autoUploadPolicy({ preferences, content: doc.content || '', local });
+    if (!policy.upload) return null;
+    try {
+      if (sourceFile) return await uploadImageFile(policy.config, await fs.realpath(sourceFile).catch(() => sourceFile));
+      const temp = path.join(os.tmpdir(), `inkstone-upload-${crypto.randomUUID()}.${extension}`);
+      await fs.writeFile(temp, bytes);
+      try { return await uploadImageFile(policy.config, temp); }
+      finally { await fs.rm(temp, { force: true }); }
+    } catch { return null; }
+  }
+  async function storeInsertedImage(doc, { bytes, extension, name, sourceFile = null }) {
+    // Image → "When Insert" → Upload Image (with the Apply-to-local-images
+    // scope, or per-document YAML when enabled). A failed upload falls back to
+    // the normal local reference without losing the image.
+    const uploaded = await uploadStoredImage(doc, { bytes, extension, name, sourceFile }, true);
+    if (uploaded) return uploaded;
+    if ((preferences.imageInsertAction || 'assets') === 'upload') {
+      if (sourceFile) return imageReferenceFor(doc, await fs.realpath(sourceFile).catch(() => sourceFile));
+    }
+    const destination = imageInsertionDestination(doc);
+    await fs.mkdir(destination.directory, { recursive: true });
+    const file = resourceFilename(name, extension, preferences.imageByDocument ? resourcePath(doc) : null);
+    await atomicWrite(path.join(destination.directory, file), bytes);
+    if (destination.prefix === null) return imageReferenceFor(doc, path.join(destination.directory, file));
+    const ref = destination.prefix ? `${destination.prefix}/${file}` : file;
+    return escapeImageReference(ref);
+  }
   handle('insertImage', async (id, payload) => {
-    let bytes, extension, name;
+    const doc = store.get(id);
+    let bytes, extension, name, sourceFile = null;
+    if (payload?.url) {
+      // Online image insertion: only touches the network when both the upload
+      // rule and "Apply above rules to online images" are enabled.
+      const url = String(payload.url).trim();
+      if (!/^https?:\/\//i.test(url)) throw new Error('仅支持 http(s) 图片地址。');
+      const policy = autoUploadPolicy({ preferences, content: doc.content || '', local: false });
+      if (!policy.upload) return url;
+      const response = await fetch(url).catch(() => null);
+      if (!response?.ok) throw new Error('下载网络图片失败。');
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。');
+      const type = /^image\/(png|jpeg|jpg|gif|webp)/i.exec(response.headers.get('content-type') || '')?.[1]?.toLowerCase() || '';
+      const extensionFromType = type === 'jpeg' ? 'jpg' : type;
+      const extensionFromURL = path.extname(new URL(url).pathname).slice(1).toLowerCase().replace('jpeg', 'jpg');
+      const imageExtension = ['png', 'jpg', 'gif', 'webp'].includes(extensionFromType) ? extensionFromType : extensionFromURL;
+      if (!['png', 'jpg', 'gif', 'webp'].includes(imageExtension)) throw new Error('图片格式不支持。');
+      return store.serial(id, async () => (await uploadStoredImage(store.get(id), { bytes: buffer, extension: imageExtension, name: 'image' }, false)) || url);
+    }
     if (payload) {
       if (typeof payload.data !== 'string' || payload.data.length > 28 * 1024 * 1024 || !['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(payload.extension)) throw new Error('图片格式不支持或超过 20 MB。');
       bytes = Buffer.from(payload.data, 'base64'); extension = payload.extension; name = 'image';
     } else {
-      const result = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] });
+      const result = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: mainTr('图片'), extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] });
       if (result.canceled) return null;
-      const file = result.filePaths[0];
-      if ((await fs.stat(file)).size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。');
-      bytes = await fs.readFile(file); extension = path.extname(file).slice(1); name = path.basename(file, path.extname(file));
+      sourceFile = result.filePaths[0];
+      extension = path.extname(sourceFile).slice(1).toLowerCase();
+      if (!['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(extension)) throw new Error('图片格式不支持。');
+      if ((await fs.stat(sourceFile)).size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。');
+      if ((preferences.imageInsertAction || 'assets') === 'none') return imageReferenceFor(doc, await fs.realpath(sourceFile).catch(() => sourceFile));
+      bytes = await fs.readFile(sourceFile); name = path.basename(sourceFile, path.extname(sourceFile));
     }
     // An unsaved document keeps its images in the application's temporary
     // folder until the first save moves them next to the document; either way
     // the editor gets a plain `assets/<file>` reference it can render at once.
-    return store.serial(id, async () => {
-      const source = resourcePath(store.get(id));
-      const folder = path.join(source ? path.dirname(source) : unsavedAssetsFor(id), 'assets');
-      await fs.mkdir(folder, { recursive: true });
-      const file = resourceFilename(name, extension, preferences.imageByDocument ? source : null);
-      await atomicWrite(path.join(folder, file), bytes);
-      return `assets/${file}`;
-    });
+    return store.serial(id, async () => storeInsertedImage(store.get(id), { bytes, extension, name, sourceFile }));
   });
-  handle('importDocument', async () => {
-    const result = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: '可导入文档', extensions: ['docx', 'odt', 'html', 'htm', 'epub', 'tex', 'rst', 'md', 'markdown', 'txt'] }] });
-    if (result.canceled) return null;
-    const file = result.filePaths[0];
+  handle('insertLocalImages', async id => {
+    const result = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: mainTr('图片'), extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] });
+    if (result.canceled) return { refs: [], warnings: [] };
+    const refs = []; const warnings = [];
+    await store.serial(id, async () => {
+      const doc = store.get(id);
+      for (const sourceFile of result.filePaths) {
+        try {
+          const extension = path.extname(sourceFile).slice(1).toLowerCase();
+          if (!['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(extension)) throw new Error('图片格式不支持。');
+          if ((await fs.stat(sourceFile)).size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。');
+          if ((preferences.imageInsertAction || 'assets') === 'none') { refs.push(imageReferenceFor(doc, await fs.realpath(sourceFile).catch(() => sourceFile))); continue; }
+          const bytes = await fs.readFile(sourceFile);
+          refs.push(await storeInsertedImage(doc, { bytes, extension, name: path.basename(sourceFile, path.extname(sourceFile)), sourceFile }));
+        } catch (error) { warnings.push(`${path.basename(sourceFile)}：${error.message}`); }
+      }
+    });
+    return { refs, warnings };
+  });
+  handle('imageReveal', async (id, src, imageRoot) => {
+    const doc = store.get(id);
+    const file = await resolveAsset(doc, src, imageRoot);
+    shell.showItemInFolder(file);
+    return file;
+  });
+  handle('imageDelete', async (id, src, imageRoot) => {
+    const doc = store.get(id);
+    const file = await resolveAsset(doc, src, imageRoot);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning', message: mainTr('删除图片文件？'), detail: file, buttons: [mainTr('取消'), mainTr('删除')], defaultId: 0, cancelId: 0
+    });
+    if (response !== 1) return false;
+    await shell.trashItem(file);
+    return true;
+  });
+  handle('imageCopyTo', async (id, src, imageRoot) => {
+    const doc = store.get(id);
+    const file = await resolveAsset(doc, src, imageRoot);
+    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: mainTr('复制图片到…') });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const directory = await fs.realpath(result.filePaths[0]);
+    const base = path.basename(file); const extension = path.extname(base); const stem = base.slice(0, base.length - extension.length) || 'image';
+    let target = path.join(directory, base);
+    if (path.resolve(target) !== path.resolve(file)) {
+      let n = 1;
+      for (;;) { try { await fs.access(target); target = path.join(directory, `${stem}-${n++}${extension}`); } catch { break; } }
+      await fs.copyFile(file, target);
+    }
+    return imageReferenceFor(doc, target);
+  });
+  handle('imageMoveTo', async (id, src, imageRoot) => {
+    const doc = store.get(id);
+    const file = await resolveAsset(doc, src, imageRoot);
+    const result = await dialog.showSaveDialog(win, { defaultPath: file, filters: [{ name: mainTr('图片'), extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] });
+    if (result.canceled || !result.filePath) return null;
+    const target = result.filePath;
+    if (path.resolve(target) === path.resolve(file)) return null;
+    try { await fs.rename(file, target); }
+    catch (error) {
+      if (error.code !== 'EXDEV') throw error;
+      await fs.copyFile(file, target);
+      await fs.unlink(file);
+    }
+    return imageReferenceFor(doc, target);
+  });
+  handle('imageBulk', async (id, mode, refs, imageRoot) => {
+    const doc = store.get(id);
+    if (!resourcePath(doc)) throw new Error('请先保存文档。');
+    const list = Array.isArray(refs) ? refs.filter(src => typeof src === 'string') : [];
+    if (!list.length) return { map: {}, skipped: [] };
+    const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], title: mainTr(mode === 'move' ? '移动所有图片到…' : '复制所有图片到…') });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const directory = await fs.realpath(result.filePaths[0]);
+    const map = {}; const skipped = [];
+    for (const src of [...new Set(list)]) {
+      let file;
+      try { file = await resolveAsset(doc, src, imageRoot); } catch { skipped.push(src); continue; }
+      let target = path.join(directory, path.basename(file));
+      if (path.resolve(target) !== path.resolve(file)) {
+        const extension = path.extname(target); const stem = target.slice(0, target.length - extension.length) || 'image';
+        let n = 1;
+        for (;;) { try { await fs.access(target); target = path.join(directory, `${stem}-${n++}${extension}`); } catch { break; } }
+        if (mode === 'move') {
+          try { await fs.rename(file, target); }
+          catch (error) {
+            if (error.code !== 'EXDEV') throw error;
+            await fs.copyFile(file, target);
+            await fs.unlink(file);
+          }
+        } else await fs.copyFile(file, target);
+      }
+      map[src] = imageReferenceFor(doc, target);
+    }
+    return { map, skipped };
+  });
+  handle('uploadImages', async (id, refs) => {
+    const doc = store.get(id);
+    const list = Array.isArray(refs) ? refs.filter(ref => typeof ref === 'string') : [];
+    if (!list.length) return { map: {}, failures: [] };
+    return uploadImages(preferences, list, ref => resolveAsset(doc, ref));
+  });
+  async function importDocumentFile(file) {
     const extension = path.extname(file).slice(1).toLowerCase();
     // HTML and plain text need no external tools; a lightweight converter
     // keeps the import path usable on machines without Pandoc.
@@ -1713,12 +2629,25 @@ function registerHandlers() {
       return store.create(['html', 'htm'].includes(extension) ? htmlToMarkdown(raw) : raw);
     }
     try {
-      const { stdout } = await run('pandoc', [file, '-t', 'gfm'], { timeout: 60000, maxBuffer: 20 * 1024 * 1024 });
+      const { stdout } = await run(pandocCommand(), [file, '-t', 'gfm'], { timeout: 60000, maxBuffer: 20 * 1024 * 1024 });
       return store.create(stdout);
     } catch (error) {
       if (error.code === 'ENOENT') throw new Error('导入此格式需要安装 Pandoc（https://pandoc.org/installing.html）。HTML、TXT 和 Markdown 可直接导入。');
       throw error;
     }
+  }
+  handle('importDocument', async () => {
+    const result = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: mainTr('可导入文档'), extensions: ['docx', 'odt', 'html', 'htm', 'epub', 'tex', 'rst', 'md', 'markdown', 'txt'] }] });
+    if (result.canceled) return null;
+    return importDocumentFile(result.filePaths[0]);
+  });
+  handle('importPath', async candidate => {
+    const resolved = await resolveLocalTarget(candidate, '不支持导入网络位置的文件。');
+    if (!resolved) throw new Error('文件不存在。');
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) throw new Error('只能导入文件。');
+    if (stat.size > 64 * 1024 * 1024) throw new Error('导入文件过大（超过 64 MB）。');
+    return importDocumentFile(resolved);
   });
   handle('copySelectionImage', async (id, request) => {
     const doc = { ...store.get(id) };
@@ -1757,14 +2686,23 @@ function registerHandlers() {
   handle('exportDocument', async (id, format, payload) => {
     const doc = { ...store.get(id) };
     const context = contextStorage.getStore() || primary;
-    const spec = Object.prototype.hasOwnProperty.call(EXPORT_FORMATS, format) ? EXPORT_FORMATS[format] : null;
-    if (!spec) throw new Error('不支持的导出格式。');
-
     // The IPC signature stays backwards-compatible: a bare string is the old
     // HTML payload. Everything new travels in an optional object.
     const request = typeof payload === 'string' ? { html: payload } : (payload && typeof payload === 'object' ? payload : {});
+    const spec = Object.prototype.hasOwnProperty.call(EXPORT_FORMATS, format) ? EXPORT_FORMATS[format] : null;
+    if (!spec) throw new Error('不支持的导出格式。');
+    let profile = resolveExportProfile(request);
+    if (!profile && !request.profile && !request.profileId && (request.previous || request.overwrite)) {
+      const latest = context?.lastExport;
+      if (latest?.profileId && latest.format === format) profile = resolveExportProfile({ profileId: latest.profileId });
+    }
+    if (format === 'custom' && !profile?.customCommand) throw new Error('此导出配置没有填写自定义命令。');
+
     let html = typeof request.html === 'string' ? request.html : null;
     if ((format === 'html' || format === 'html-unstyled' || format === 'png' || format === 'pdf') && (!html || html.length > 50 * 1024 * 1024)) throw new Error('导出内容无效或超过 50 MB。');
+
+    const extraPandocArgs = profile && spec.target ? splitPandocArgs(profile.extraArgs) : [];
+    let customResult = null;
 
     let prepared;
     if (format === 'zip') {
@@ -1772,36 +2710,76 @@ function registerHandlers() {
       prepared = await prepareDocumentZip({ ...doc, name: doc.path ? doc.name : doc.suggestedName || doc.name }, assetOptions(doc));
       if (prepared.missing.length) {
         const { response } = await dialog.showMessageBox(win, {
-          type: 'warning', message: '有些本地图片无法打包',
-          detail: prepared.missing.join('\n'), buttons: ['取消', '继续打包'], defaultId: 0, cancelId: 0
+          type: 'warning', message: mainTr('有些本地图片无法打包'),
+          detail: prepared.missing.join('\n'), buttons: [mainTr('取消'), mainTr('继续打包')], defaultId: 0, cancelId: 0
         });
         if (response !== 1) return null;
       }
     }
 
-    const result = await dialog.showSaveDialog(win, {
-      defaultPath: exportFileName(doc.path ? doc.name : doc.suggestedName || doc.name, spec.extension),
-      filters: [{ name: spec.label, extensions: [spec.extension] }]
-    });
-    if (result.canceled || !result.filePath) return null;
+    // "Export with Previous" reuses the previous format and path (the save
+    // dialog still lets the user pick a new location); "Export and Overwrite
+    // with Previous" writes the previous file after an explicit confirmation.
+    let targetPath;
+    if (request.overwrite) {
+      const last = context.lastExport;
+      if (!last || last.format !== format) throw new Error('没有可覆盖的上一次导出文件，请先导出一次。');
+      const confirm = await dialog.showMessageBox(win, {
+        type: 'question', message: mainTr('导出并覆盖上一次导出的文件？'), detail: last.file,
+        buttons: [mainTr('取消'), mainTr('覆盖')], defaultId: 0, cancelId: 0
+      });
+      if (confirm.response !== 1) return null;
+      targetPath = last.file;
+    } else {
+      const previousPath = request.previous && context.lastExport?.format === format ? context.lastExport.file : null;
+      const sourceDir = resourcePath(doc) ? path.dirname(resourcePath(doc)) : null;
+      const exportDir = preferences.defaultExportFolder === 'current' ? sourceDir
+        : preferences.defaultExportFolder === 'custom' && preferences.exportFolder ? preferences.exportFolder : null;
+      const defaultName = exportFileName(doc.path ? doc.name : doc.suggestedName || doc.name, spec.extension);
+      const result = await dialog.showSaveDialog(win, {
+        defaultPath: previousPath || (exportDir ? path.join(exportDir, defaultName) : defaultName),
+        filters: [{ name: mainTr(spec.label), extensions: [spec.extension] }]
+      });
+      if (result.canceled || !result.filePath) return null;
+      targetPath = result.filePath;
+    }
 
     if (format === 'zip') {
       const { writeDocumentZip } = require('./document-zip.cjs');
-      await writeDocumentZip(prepared, result.filePath);
+      await writeDocumentZip(prepared, targetPath);
     } else if (format === 'html' || format === 'html-unstyled') {
       // The styled variant keeps its embedded fonts; the no-style variant has
       // no CSS at all, but still inlines every local image the document shows.
       html = await inlineExportAssets(html, id, doc, { fonts: format === 'html' });
-      await atomicWrite(result.filePath, html);
+      await atomicWrite(targetPath, applyHtmlExtras(html, profile));
     } else if (format === 'png') {
-      await atomicWrite(result.filePath, await captureExportPng(doc, html, request.width, { fitArticle: request.fitArticle === true }));
+      await atomicWrite(targetPath, await captureExportPng(doc, applyHtmlExtras(html, profile), request.width, { fitArticle: request.fitArticle === true }));
     } else if (format === 'pdf') {
       // Printing happens in an isolated window: the modal export dialog in the
       // editor window suppresses Chromium's document outline/tagging. Defaults
       // still mean the same printToPDF options plus the document's own @page.
-      const printHTML = injectPdfPageCSS(await inlineExportAssets(html, id, doc), pdfPageCSS(request.pdf));
-      const pdf = await printPdf(printHTML, buildPdfPrintOptions(request.pdf));
-      await atomicWrite(result.filePath, pdf);
+      const pdfSettings = profile ? normalizePdfExport(profile.pdf) : (request.pdf === undefined ? preferences.pdfExport : request.pdf);
+      let printSource = await inlineExportAssets(html, id, doc);
+      printSource = applyHtmlExtras(printSource, profile);
+      const printHTML = injectPdfPageCSS(printSource, pdfPageCSS(pdfSettings));
+      const pdf = await printPdf(printHTML, buildPdfPrintOptions(pdfSettings));
+      await atomicWrite(targetPath, pdf);
+    } else if (format === 'custom') {
+      const sourcePath = resourcePath(doc) || '';
+      const title = String(doc.path ? path.basename(doc.path, path.extname(doc.path)) : (doc.suggestedName || doc.name || '未命名'))
+        .replace(/\.[^.\/\\]+$/, '');
+      const args = expandCustomCommand(profile.customCommand, { currentPath: sourcePath, outputPath: targetPath, title });
+      let execution;
+      try {
+        execution = await run(args[0], args.slice(1), { timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
+      } catch (error) {
+        if (error.code === 'ENOENT') throw new Error(`自定义导出命令不存在：${args[0]}`);
+        const detail = String(error.stderr || '').trim() || error.message;
+        throw new Error(`自定义导出命令执行失败：${detail}`);
+      }
+      const produced = await fs.stat(targetPath).catch(() => null);
+      if (!produced || !produced.isFile()) throw new Error('自定义导出命令未生成输出文件。');
+      customResult = { stdout: String(execution?.stdout || ''), stderr: String(execution?.stderr || '') };
     } else {
       // mkdtemp creates the directory with mode 0700: the staged root images
       // and the intermediate JSON are private to this export.
@@ -1813,7 +2791,7 @@ function registerHandlers() {
       const resource = resourcePath(doc);
       const exportResourcePath = resource ? path.dirname(resource) : unsavedAssetsFor(id);
       const runPandoc = async args => {
-        try { return await run('pandoc', args, { timeout: 60000, maxBuffer: 4 * 1024 * 1024 }); }
+        try { return await run(pandocCommand(), args, { timeout: 60000, maxBuffer: 4 * 1024 * 1024 }); }
         catch (error) {
           if (error.code === 'ENOENT') throw new Error('导出此格式需要安装 Pandoc（https://pandoc.org/installing.html）。HTML、HTML（无样式）、PNG 和 PDF 可直接导出。');
           throw error;
@@ -1865,17 +2843,25 @@ function registerHandlers() {
           });
           await fs.writeFile(rewritten, JSON.stringify(ast));
           const searchPath = [...new Set([exportResourcePath, temporary])].join(path.delimiter);
-          await runPandoc([rewritten, '-f', 'json', '--standalone', '--resource-path', searchPath, '-o', output]);
+          await runPandoc([rewritten, '-f', 'json', '--standalone', ...(spec.target ? ['-t', spec.target] : []), ...extraPandocArgs, '--resource-path', searchPath, '-o', output]);
         } else {
-          await runPandoc([source, '-f', 'markdown+tex_math_dollars', '--standalone', '--resource-path', exportResourcePath, '-o', output]);
+          await runPandoc([source, '-f', 'markdown+tex_math_dollars', '--standalone', ...(spec.target ? ['-t', spec.target] : []), ...extraPandocArgs, '--resource-path', exportResourcePath, '-o', output]);
         }
-        await atomicWrite(result.filePath, await fs.readFile(output));
+        await atomicWrite(targetPath, await fs.readFile(output));
       } finally { await fs.rm(temporary, { recursive: true, force: true }); }
     }
-    const resolved = await fs.realpath(result.filePath).catch(() => null);
+    const resolved = await fs.realpath(targetPath).catch(() => null);
     const stat = resolved ? await fs.stat(resolved, { bigint: true }).catch(() => null) : null;
-    context.lastExport = stat?.isFile() ? { file: result.filePath, resolved, stat, extension: spec.extension } : null;
-    return result.filePath;
+    const extension = format === 'custom'
+      ? (path.extname(targetPath).slice(1).toLowerCase() || spec.extension)
+      : spec.extension;
+    context.lastExport = stat?.isFile() ? { file: targetPath, resolved, stat, extension, format, profileId: profile?.id || null } : null;
+    if (stat?.isFile()) {
+      const action = exportAfterAction(profile);
+      if (action === 'reveal') shell.showItemInFolder(targetPath);
+      else if (action === 'open') shell.openPath(targetPath).catch(() => {});
+    }
+    return format === 'custom' ? { path: targetPath, result: customResult } : targetPath;
   });
 }
 
@@ -1918,10 +2904,23 @@ else {
         workbenchSidebarVisible: typeof stored.workbenchSidebarVisible === 'boolean'
           ? stored.workbenchSidebarVisible
           : stored.uiMode !== 'workbench' || stored.sidebarVisible !== false,
+        // The Edit → Whitespace menu uses Typora's firstLineIndent key while
+        // the preferences panel historically stored indentFirstLine; keep the
+        // alias pair in sync when loading older settings.
+        firstLineIndent: typeof stored.firstLineIndent === 'boolean' ? stored.firstLineIndent : !!stored.indentFirstLine,
+        indentFirstLine: typeof stored.firstLineIndent === 'boolean' ? stored.firstLineIndent : !!stored.indentFirstLine,
+        smartQuotesStyle: SMART_QUOTES_STYLES.includes(stored.smartQuotesStyle) ? stored.smartQuotesStyle : 'curly',
         // Older files have no export keys; tolerate partial or invalid values
         // without discarding the rest of the settings.
         pdfExport: normalizePdfExport(stored.pdfExport),
-        pdfPresets: normalizePdfPresets(stored.pdfPresets)
+        pdfPresets: normalizePdfPresets(stored.pdfPresets),
+        exportProfiles: normalizeExportProfiles(stored.exportProfiles),
+        windowStyle: stored.windowStyle === 'classic' ? 'classic' : 'seamless',
+        pinnedFolders: normalizePinnedFolders(stored.pinnedFolders),
+        customShortcuts: (() => {
+          const normalized = normalizeCustomShortcuts(stored.customShortcuts);
+          return detectShortcutConflicts(normalized, MAC).length ? {} : normalized;
+        })()
       };
     } catch {}
     // Recent documents / folders and the previous session, before any window
@@ -1990,6 +2989,10 @@ else {
 }
 app.on('window-all-closed', async () => {
   await settingsWrite.catch(() => {});
+  // macOS apps usually stay alive with no window. The preference mirrors
+  // Typora's "Quit when last window is closed" checkbox; the default keeps the
+  // existing quit-on-close behaviour everywhere.
+  if (MAC && preferences.quitOnLastWindowClosed === false) return;
   app.quit();
 });
 app.on('before-quit', event => {

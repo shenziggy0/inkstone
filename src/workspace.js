@@ -16,6 +16,7 @@ export function workspaceHTML(native, modKey) {
     <div class="window-tools">
       <button class="app-menu-button" data-command="app-menu" aria-label="菜单" title="菜单">菜单</button>
       <div class="brand"><img class="brand-mark" src="${brandLogo}" width="34" height="34" alt="" draggable="false"><span class="brand-name">墨页</span><span class="brand-latin" lang="en">Inkstone</span></div>
+      <span class="window-title" id="window-title" aria-hidden="true"></span>
       <div class="library-actions"><button type="button" class="library-toggle" data-command="sidebar" aria-label="切换侧边栏" title="切换侧边栏">${icon('panel')}<span>文稿库</span></button></div>
     </div>
     <div class="document-location">${icon('file')}<span id="location">未命名.md</span>${native ? button('favorite','收藏文稿','star') : ''}</div>
@@ -56,6 +57,8 @@ export function workspaceHTML(native, modKey) {
       <div id="editor-host"></div>
       <div id="notification" class="milk-glass" role="alert" hidden></div>
       <footer class="statusbar"><div class="document-status"><span id="save-status" role="status">就绪</span><span id="breadcrumb" class="status-breadcrumb"></span></div><div class="reading-controls"><span id="selection-status"></span><span id="position">行 1，列 1</span><span id="statistics" ${native ? 'role="button" tabindex="0" data-command="writing-stats" title="写作统计与每日目标"' : ''}><span id="word-count"></span> 字词 · <span id="char-count"></span> 字符</span><span id="encoding"></span><div class="status-actions">${button('focus', '专注模式', 'focus')}${button('theme', '切换主题', 'theme')}</div><button class="restore-tools icon-button" data-command="expand-tools" aria-label="展开写作工具" title="展开写作工具">${icon('more')}</button></div></footer>
+      <div id="word-count-popover" class="status-popover word-count-popover" role="dialog" aria-label="字数统计" hidden></div>
+      <div id="outline-popover" class="status-popover outline-popover" role="dialog" aria-label="大纲" hidden></div>
       <div id="selection-tools" class="selection-tools milk-glass" role="toolbar" aria-label="选区操作" hidden>
         <button type="button" data-command="bold" data-selection-format>粗体</button>
         <button type="button" data-command="selection-link" data-selection-format>链接</button>
@@ -122,20 +125,127 @@ export function toolbarMenuHTML(sourceMode, native) {
   return `<div class="menu-list action-list">${commands.map(([cmd, label, glyph]) => `<button data-menu-command="${cmd}">${icon(glyph)}<span>${label}</span>${icon('chevron')}</button>`).join('')}</div>`;
 }
 
+// Preferences mirror Typora 1.14.18's seven pages (Files, Editor, Image,
+// Markdown, Export, Appearance, General). The sidebar jumps between the
+// sections; every control stays in the same form, so one Save applies all.
 export function preferencesHTML(prefs, themes, native) {
-  const switches = pairs => pairs.map(([key, label, hint]) => `<label class="setting-row"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" role="switch" name="${key}" ${prefs[key] ? 'checked' : ''}></label>`).join('');
-  const group = (name, glyph, rows) => `<fieldset><legend>${icon(glyph)}${name}</legend><div class="setting-list">${rows}</div></fieldset>`;
-  return `<form id="preferences"><div class="preferences-scroll">
-    ${group('外观', 'appearance', `<div class="font-sample" aria-label="内置主题和字体预览"><strong>湖上手记</strong><span>沿着湖岸慢慢走，远处的山渐渐清晰。</span></div><label class="setting-row">主题<select name="theme">${themes.map(([value, label]) => `<option value="${escapeHTML(value)}" ${prefs.theme === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}</select></label>
-      <label class="setting-row">布局<select name="uiMode"><option value="typora" ${prefs.uiMode !== 'workbench' ? 'selected' : ''}>简洁写作</option><option value="workbench" ${prefs.uiMode === 'workbench' ? 'selected' : ''}>完整工作台</option></select></label>
-      <label class="setting-row">正文字体<select name="editorFont"><option value="system">系统默认</option><option value="serif" ${prefs.editorFont === 'serif' ? 'selected' : ''}>宋体 / 衬线体</option></select></label>
-      <label class="setting-row">工具栏<select name="toolbarStyle"><option value="standard">标准</option><option value="minimal" ${prefs.toolbarStyle === 'minimal' ? 'selected' : ''}>精简</option></select></label>
-      <label class="setting-row">正文字号<span class="setting-number"><input name="fontSize" type="number" min="12" max="30" value="${prefs.fontSize}" required>px</span></label>
-      <label class="setting-row">正文宽度<span class="setting-number"><input name="lineWidth" type="number" min="560" max="1100" step="20" value="${prefs.lineWidth}" required>px</span></label>`)}
-    ${group('写作', 'type', switches([['focus', '专注模式'], ['typewriter', '打字机模式'], ['paragraphMoves', '段落拖动', '在相邻普通段落间移动正文'], ['showFormatbar', '排版工具栏', '仅在完整工作台中显示'], ['spellcheck', '拼写检查'], ['headingNumbering', '标题自动编号'], ['mathNumbering', '公式自动编号']]))}
-    ${native ? group('写作助手', 'assistant', '<button type="button" class="setting-row assistant-entry" data-menu-command="assistant-settings">配置 AI 写作助手</button>') : ''}
-    ${native ? group('草稿与图片', 'image', switches([['keepDrafts','退出时保留未命名草稿','下次从写作台的草稿箱打开'],['pasteWebP','粘贴图片时压缩为 WebP'],['imageByDocument','新图片名称加上文稿名']])) : ''}
-    ${group('文件', 'folder', switches([['autoSave', '自动保存已命名的文件'], ['restoreSession', '启动时恢复上次的工作区']]) + `<details class="setting-path"><summary>默认图片根目录</summary><div><input id="pref-image-root" name="imageRoot" aria-label="默认图片根目录" value="${escapeHTML(prefs.imageRoot || '')}" placeholder="使用文档中的图片根目录"><button type="button" data-pick-image-root>选择文件夹…</button></div></details>`)}
+  const toggle = (key, label, hint = '') => `<label class="setting-row"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" role="switch" name="${key}" ${prefs[key] ? 'checked' : ''}></label>`;
+  const toggles = pairs => pairs.map(([key, label, hint]) => toggle(key, label, hint)).join('');
+  const pick = (key, label, options) => `<label class="setting-row">${label}<select name="${key}">${options.map(([value, text]) => `<option value="${escapeHTML(String(value))}" ${String(prefs[key]) === String(value) ? 'selected' : ''}>${escapeHTML(text)}</option>`).join('')}</select></label>`;
+  const numeric = (key, label, min, max, step = 1, suffix = '') => `<label class="setting-row">${label}<span class="setting-number"><input name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${prefs[key]}" required>${suffix}</span></label>`;
+  const group = (name, rows) => `<fieldset><legend>${name}</legend><div class="setting-list">${typeof rows === 'string' ? rows : rows.filter(Boolean).join('')}</div></fieldset>`;
+  const section = (id, name, glyph, body) => `<section class="preferences-section" data-pref-section="${id}"><h3>${icon(glyph)}${name}</h3>${body}</section>`;
+
+  const filePage = section('files', '文件', 'folder',
+    group('启动与文件', [
+      pick('onLaunch', '启动选项', [['new-file', '打开新文件'], ['restore-folder', '重新打开上次使用的目录'], ['restore-all', '重新打开上次使用的文件和目录'], ['custom-folder', '打开指定目录']]),
+      pick('defaultExtension', '默认文件类型 / 扩展名', [
+        ['md', 'Markdown (.md)'], ['markdown', 'Markdown (.markdown)'], ['mmd', 'MultiMarkdown (.mmd)'],
+        ['mdown', 'Markdown (.mdown)'], ['mkd', 'Markdown (.mkd)'], ['mdwn', 'Markdown (.mdwn)'],
+        ['mdtxt', 'Markdown (.mdtxt)'], ['mdtext', 'Markdown (.mdtext)'], ['rmarkdown', 'R Markdown (.rmarkdown)'],
+        ['rmd', 'R Markdown (.rmd)'], ['apib', 'API Blueprint (.apib)'], ['qmd', 'Quarto (.qmd)'],
+        ['mdx', 'MDX (.mdx)'], ['txt', '纯文本 (.txt)'], ['text', '纯文本 (.text)']
+      ]),
+      pick('fileTreeFilter', '文件树 / 文件库', [['supported', '支持的文件（Markdown 和纯文本）'], ['markdown', '仅 Markdown 文件'], ['custom', '自定义规则']]),
+      `<label class="setting-row setting-textarea">自定义规则<span><textarea name="fileTreePatterns" rows="2" placeholder="每行一条，如 *.csv 或 !**/draft-*.md">${escapeHTML((prefs.fileTreePatterns || []).join('\n'))}</textarea></span></label>`,
+      `<label class="setting-row">指定启动目录<input name="launchFolder" type="text" value="${escapeHTML(prefs.launchFolder || '')}" placeholder="启动选项为“打开指定目录”时使用"></label>`,
+      pick('dropBehavior', '拖入文件 / 文件夹时', [['open', '在墨页中打开'], ['insert-link', '插入文件链接'], ['import', '导入文件']]),
+      toggles([['saveWithoutAsking', '切换文件时自动保存对上个文件的更改'], ['recordRecent', '记录历史文件和文件夹'], ['showHiddenFiles', '显示隐藏的文件夹 / 文件'], ['autoSave', '自动保存已命名的文件'], ['restoreSession', '启动时恢复上次的工作区']])
+    ]) +
+    (native ? group('草稿与恢复', toggles([['keepDrafts', '退出时保留未命名草稿', '下次从写作台的草稿箱打开']])) : '') +
+    group('图片根目录', `<details class="setting-path"><summary>默认图片根目录</summary><div><input id="pref-image-root" name="imageRoot" aria-label="默认图片根目录" value="${escapeHTML(prefs.imageRoot || '')}" placeholder="使用文档中的图片根目录"><button type="button" data-pick-image-root>选择文件夹…</button></div></details>`));
+
+  const editorPage = section('editor', '编辑器', 'type',
+    group('缩进与配对', [
+      pick('indentSize', '默认缩进', [['2', '2 个空格'], ['4', '4 个空格'], ['8', '8 个空格']]),
+      toggle('prettyIndentation', '对齐缩进')
+    ]) +
+    group('自动配对与补全', toggles([
+      ['autoPairBrackets', '自动配对括号和引号'], ['autoPairMarkdown', '自动配对 Markdown 语法'], ['emojiAutocomplete', '启用 Emoji 自动补全', '输入 :smile: 时触发']
+    ])) +
+    group('即时渲染', toggles([['showSourceOnFocus', '显示当前块元素的 Markdown 源码', '包括标题等块元素；关闭时点击即进入排版态编辑']])) +
+    group('默认复制行为', toggles([['copyMarkdownByDefault', '复制纯文本时复制 Markdown 源码'], ['copyWholeLine', '没有选区时复制或剪切光标所在的整行']])) +
+    group('打字机模式', toggles([['typewriterCenter', '打字机模式下始终让光标位于屏幕中间']]) + toggles([['focus', '专注模式'], ['typewriter', '打字机模式'], ['spellcheck', '拼写检查'], ['spellCheckWhileTyping', '键入时检查拼写'], ['paragraphMoves', '段落拖动', '在相邻普通段落间移动正文']])));
+
+  const imagePage = section('image', '图片', 'image',
+    group('插入图片时', [
+      pick('imageInsertAction', '插入动作', [['none', '无特殊操作'], ['current', '复制图片到当前文件夹（./）'], ['assets', '复制图片到 ./assets 文件夹'], ['document-assets', '复制图片到 ./${filename}.assets 文件夹'], ['custom', '复制到指定路径'], ['upload', '上传图片']]),
+      `<label class="setting-row">自定义复制文件夹<input name="imageCustomFolder" type="text" value="${escapeHTML(prefs.imageCustomFolder || '')}" placeholder="相对文档的路径，支持 ${'${filename}'}"></label>`,
+      toggles([['applyLocalImages', '对本地位置的图片应用上述规则'], ['applyOnlineImages', '对网络位置的图片应用上述规则'], ['autoUploadYaml', '允许根据 YAML 设置自动上传图片']])
+    ]) +
+    group('图片语法偏好', toggles([['imageRelativePath', '优先使用相对路径'], ['imageDotSlash', '为相对路径添加 ./'], ['imageEscapeURL', '插入时自动转义图片 URL']])) +
+    group('图片质量与上传', [
+      pick('imageQuality', '图片质量', [['medium', '中等'], ['high', '高'], ['best', '极高']]),
+      pick('imageUploader', '上传服务', [['none', '无'], ['picgo', 'PicGo'], ['piclist', 'PicList'], ['custom', '自定义命令']]),
+      `<label class="setting-row">PicGo / PicList 路径<input name="picgoPath" type="text" value="${escapeHTML(prefs.picgoPath || '')}" placeholder="可执行文件路径"></label>`,
+      `<label class="setting-row">自定义上传命令<input name="imageUploadCommand" type="text" value="${escapeHTML(prefs.imageUploadCommand || '')}" placeholder="命令输出图片 URL，{file} 代表图片路径"></label>`,
+      ...(native ? toggles([['pasteWebP', '粘贴图片时压缩为 WebP'], ['imageByDocument', '新图片名称加上文稿名']]) : [])
+    ]));
+
+  const markdownPage = section('markdown', 'Markdown', 'code',
+    group('Markdown 扩展语法', toggles([
+      ['autoLinks', '自动识别链接', '例：https://typora.io'], ['inlineMath', '内联公式', '例：$\\LaTeX$'],
+      ['subscript', '下标', '例：H~2~O'], ['superscript', '上标', '例：X^2^'], ['highlight', '高亮', '例：==key=='],
+      ['alertBlock', 'GitHub 风格警示块'], ['diagrams', '图表', 'Sequence、Flowchart 和 Mermaid']
+    ])) +
+    group('智能标点', [
+      pick('smartPunctuation', '转换方式', [['off', '不转换'], ['input', '输入时转换'], ['render', '渲染时转换']]),
+      pick('smartQuotesStyle', '智能引号样式', [['curly', '弯引号（“ ” ‘ ’）'], ['guillemet', '法式引号（« » ‹ ›）'], ['german', '德式引号（„ “ ‚ ‘）'], ['cjk', '直角引号（「 」 『 』）'], ['angle', '书名号（《 》 〈 〉）']]),
+      toggles([['smartQuotes', '智能引号'], ['smartDashes', '智能破折号'], ['remapPunctuation', '解析 Markdown 时允许并转换 Unicode 标点']])
+    ]) +
+    group('空格与换行', toggles([
+      ['preserveSingleLineBreak', '保留单行换行'], ['indentFirstLine', '首行缩进'], ['visibleBreak', '显示 <br/>'],
+      ['insertFinalNewLine', '保存时在文末添加空行']
+    ]) + pick('defaultLineEnding', '新文件默认换行符', [['lf', 'Unix (LF)'], ['crlf', 'Windows (CRLF)']])) +
+    group('代码围栏', toggles([['codeLineNumbers', '显示行号'], ['codeAutoWrap', '代码块自动换行'], ['codeShiftTabIndent', '使用 Shift+Tab 自动调整所选代码缩进']])) +
+    group('公式', toggles([
+      ['mathBrackets', 'LaTeX 公式分隔符 \\( \\) \\[ \\]'], ['mathCodeBlock', 'Code Block Math （```math 代码块）'],
+      ['mathPhysics', '启用 physics 包'], ['mathLegacyInline', '使用旧版行内公式解析（兼容模式）'],
+      ['mathNumbering', '自动添加公式编号'], ['headingNumbering', '标题自动编号']
+    ])));
+
+  const exportPage = section('export', '导出', 'arrow',
+    (native ? group('导出配置', '<button type="button" class="setting-row assistant-entry" data-menu-command="export-profiles">管理导出配置…</button>') : '') +
+    group('导出位置', [
+      pick('defaultExportFolder', '默认导出文件夹', [['auto', '自动'], ['current', '和原文件同一目录下'], ['custom', '自定义']]),
+      `<label class="setting-row">自定义导出文件夹<input name="exportFolder" type="text" value="${escapeHTML(prefs.exportFolder || '')}" placeholder="绝对路径"></label>`,
+      pick('afterExport', '导出后', [['none', '无'], ['open-location', '打开导出文件所在目录'], ['open-file', '打开导出文件']]),
+      `<label class="setting-row">Pandoc 路径<input name="pandocPath" type="text" value="${escapeHTML(prefs.pandocPath || '')}" placeholder="自动检测"></label>`
+    ]));
+
+  const appearancePage = section('appearance', '外观', 'appearance',
+    `<div class="font-sample" aria-label="内置主题和字体预览"><strong>湖上手记</strong><span>沿着湖岸慢慢走，远处的山渐渐清晰。</span></div>` +
+    group('主题', [
+      pick('theme', '主题', themes),
+      pick('themeDark', '深色模式主题', [['dark', '深色'], ...themes.filter(([value]) => value !== 'system')]),
+      toggle('useSeparateDarkTheme', '在深色模式下使用独立的主题')
+    ]) +
+    group('界面与布局', [
+      pick('windowStyle', '窗口样式', [['seamless', '一体化无边框'], ['classic', '经典标题栏']]),
+      pick('uiMode', '布局', [['typora', '简洁写作'], ['workbench', '完整工作台']]),
+      pick('editorFont', '正文字体', [['system', '系统默认'], ['serif', '宋体 / 衬线体']]),
+      pick('toolbarStyle', '工具栏', [['standard', '标准'], ['minimal', '精简']]),
+      pick('fontSizeMode', '字体大小', [['auto', '自动（推荐）'], ['custom', '自定义']]),
+      numeric('fontSize', '正文字号', 12, 30, 1, 'px'),
+      numeric('lineWidth', '正文宽度', 560, 1100, 20, 'px'),
+      toggle('showFormatbar', '排版工具栏', '仅在完整工作台中显示')
+    ]) +
+    group('显示', toggles([['alwaysShowWordCount', '总是显示字数统计'], ['showEditorToolbar', '显示编辑器工具栏'], ['statusBarVisible', '显示状态栏'], ['readOnly', '只读模式'], ['alwaysOnTop', '保持窗口在最前端']])));
+
+  const generalPage = section('general', '通用', 'settings',
+    group('语言', [pick('language', '语言', [['system', '跟随系统'], ['zh-Hans', '简体中文'], ['en', 'English']])]) +
+    group('退出', toggles([['quitOnLastWindowClosed', '所有窗口被关闭后自动退出']])) +
+    (native ? group('快捷键', '<button type="button" class="setting-row assistant-entry" data-menu-command="shortcuts">自定义快捷键…</button>') : '') +
+    (native ? group('写作功能', '<button type="button" class="setting-row assistant-entry" data-menu-command="assistant-settings">配置 AI 写作助手</button>') : '') +
+    `<p class="dialog-description">订阅、许可证与在线更新属于 Typora 的付费服务，本应用不包含这些入口。主题、偏好与文稿均保存在本地。</p>`);
+
+  const pages = [
+    ['appearance', '外观'], ['files', '文件'], ['editor', '编辑器'], ['image', '图片'],
+    ['markdown', 'Markdown'], ['export', '导出'], ['general', '通用']
+  ];
+  return `<form id="preferences"><div class="preferences-layout">
+    <nav class="preferences-nav" aria-label="设置分类">${pages.map(([id, label], i) => `<button type="button" data-pref-page="${id}" class="${i === 0 ? 'selected' : ''}">${escapeHTML(label)}</button>`).join('')}</nav>
+    <div class="preferences-scroll">${appearancePage}${filePage}${editorPage}${imagePage}${markdownPage}${exportPage}${generalPage}</div>
   </div><div class="dialog-actions"><button type="button" data-menu-command="themes-folder">打开主题文件夹</button><button class="primary" type="submit">保存设置</button></div></form>`;
 }
 
@@ -146,7 +256,7 @@ export function previewPreferences(form) {
   const update = () => {
     const {theme, editorFont, fontSize} = form.elements;
     const value = theme.value === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' : theme.value;
-    sample.hidden = value.startsWith('custom:');
+    sample.hidden = value.startsWith('custom:') || value.startsWith('builtin:');
     sample.dataset.preview = value;
     sample.style.fontFamily = editorFont.value === 'serif' ? 'var(--font-display)' : 'var(--font-body)';
     if (fontSize.validity.valid) sample.style.fontSize = fontSize.value + 'px';

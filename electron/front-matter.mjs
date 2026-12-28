@@ -159,3 +159,22 @@ export function rewriteFrontMatterImageRoot(source, value) {
   const line = `${IMAGE_ROOT_KEY}: ${yamlQuoted(value)}`;
   return text.slice(0, key.lineStart) + line + text.slice(key.lineEnd);
 }
+
+
+/** The scalar of any top-level `key: value` line inside the leading front matter. */
+export function frontMatterScalar(source, key) {
+  const bounds = frontMatterBounds(source);
+  if (!bounds) return null;
+  const escaped = String(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^${escaped}[ \\t]*:[ \\t]*(.*)$`);
+  let at = bounds.openEnd + 1;
+  while (at < bounds.closeStart) {
+    const end = bounds.text.indexOf('\n', at);
+    const lineEnd = end < 0 || end > bounds.closeStart ? bounds.closeStart : end;
+    const line = bounds.text.slice(at, lineEnd).replace(/\r$/, '');
+    const match = pattern.exec(line);
+    if (match) return yamlScalar(match[1]);
+    at = lineEnd + 1;
+  }
+  return null;
+}

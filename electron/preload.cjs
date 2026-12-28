@@ -1,10 +1,15 @@
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
-const methods = ['bootstrap', 'newDocument', 'openDocument', 'openPath', 'openFolder', 'openFolderPath', 'refreshFolder', 'activeFolder', 'updateDocument', 'saveDocument', 'closeDocument', 'importDocument', 'exportDocument', 'exportResultAction', 'copySelectionImage', 'insertImage', 'settings', 'openExternal', 'revealDocument', 'renameDocument', 'trashDocument', 'history', 'drainPending', 'finishQuit', 'cancelQuit', 'quitAck', 'listThemes', 'readTheme', 'openThemesFolder', 'listHistory', 'readHistory', 'reloadDocument', 'acceptExternalChange', 'detachDocument', 'zoom', 'fullscreen', 'reopenClosed', 'writeClipboard', 'readClipboardText', 'capabilities', 'copyImage', 'copyImagePath', 'chooseImageRoot', 'newWindow', 'appMenu', 'searchFolder', 'cancelSearch', 'recentFiles', 'clearRecent', 'saveSession', 'createEntry', 'renameEntry', 'trashEntry', 'revealPath', 'fileMenu', 'resolveLink', 'openLocalFile'];
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
+const methods = ['bootstrap', 'newDocument', 'openDocument', 'openPath', 'openFolder', 'openFolderPath', 'refreshFolder', 'activeFolder', 'updateDocument', 'saveDocument', 'closeDocument', 'importDocument', 'exportDocument', 'exportResultAction', 'lastExport', 'copySelectionImage', 'insertImage', 'settings', 'openExternal', 'revealDocument', 'renameDocument', 'trashDocument', 'history', 'drainPending', 'finishQuit', 'cancelQuit', 'quitAck', 'listThemes', 'readTheme', 'openThemesFolder', 'listHistory', 'readHistory', 'reloadDocument', 'acceptExternalChange', 'detachDocument', 'zoom', 'fullscreen', 'reopenClosed', 'writeClipboard', 'readClipboardText', 'readClipboardPayload', 'capabilities', 'copyImage', 'copyImageContent', 'copyImagePath', 'chooseImageRoot', 'insertLocalImages', 'imageReveal', 'imageDelete', 'imageCopyTo', 'imageMoveTo', 'imageBulk', 'uploadImages', 'newWindow', 'moveTabToNewWindow', 'mergeAllWindows', 'duplicateDocument', 'moveDocumentTo', 'fileInfo', 'revealInTree', 'reopenWithEncoding', 'appMenu', 'searchFolder', 'cancelSearch', 'recentFiles', 'clearRecent', 'saveSession', 'createEntry', 'renameEntry', 'trashEntry', 'revealPath', 'fileMenu', 'resolveLink', 'openLocalFile', 'pathKind', 'dropLink', 'importPath', 'togglePinFolder', 'shortcutDefinitions'];
 methods.push('listWritingNotes', 'updateWritingNote');
 methods.push('deskOverview', 'deskTrack', 'deskFlag', 'resumeDraft', 'previewLink', 'scanResources', 'resourceAction',
   'publishCards', 'publishPost', 'publishDraft', 'assistantSettings', 'saveAssistantSettings', 'requestAssistant', 'cancelAssistant');
 const api = Object.fromEntries(methods.map(name => [name, (...args) => ipcRenderer.invoke(`inkstone:${name}`, ...args)]));
 api.getZoomFactor = () => webFrame?.getZoomFactor?.();
+// Electron 32+ removed File.path; webUtils resolves the absolute path of a
+// dropped native File inside the isolated preload world.
+api.filePath = file => {
+  try { return webUtils?.getPathForFile?.(file) || ''; } catch { return ''; }
+};
 api.onCommand = callback => {
   const listener = (_event, command, payload) => callback(command, payload);
   ipcRenderer.on('inkstone:command', listener);

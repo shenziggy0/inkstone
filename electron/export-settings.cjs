@@ -9,6 +9,15 @@ const PDF_MARGIN_PRESETS = new Set(['css', 'normal', 'narrow', 'wide']);
 const PDF_TEXT_LIMIT = 500;
 const PDF_PRESET_LIMIT = 20;
 const PDF_PRESET_NAME_LIMIT = 40;
+const EXPORT_PROFILE_LIMIT = 40;
+const EXPORT_PROFILE_ID_LIMIT = 64;
+const EXPORT_PROFILE_TEXT_LIMIT = 4000;
+const EXPORT_PROFILE_HTML_LIMIT = 20000;
+const EXPORT_PROFILE_FORMATS = Object.freeze([
+  'pdf', 'html', 'html-unstyled', 'png', 'docx', 'odt', 'epub', 'tex', 'rst', 'rtf',
+  'mediawiki', 'textile', 'opml', 'custom'
+]);
+const EXPORT_AFTER_ACTIONS = Object.freeze(['inherit', 'none', 'reveal', 'open']);
 
 const DEFAULT_PDF_EXPORT = Object.freeze({
   header: '',
@@ -70,7 +79,9 @@ function normalizePdfExport(value, base = DEFAULT_PDF_EXPORT) {
   };
 }
 
-/** Named PDF presets: bounded, unique by display name (case-insensitive). */
+/**
+ * Named PDF presets: bounded, unique by display name (case-insensitive).
+ */
 function normalizePdfPresets(value) {
   if (!Array.isArray(value)) return [];
   const presets = [];
@@ -84,6 +95,169 @@ function normalizePdfPresets(value) {
     if (presets.length >= PDF_PRESET_LIMIT) break;
   }
   return presets;
+}
+
+const cleanProfileId = value => {
+  if (typeof value !== 'string') return '';
+  const id = value.trim();
+  if (!id || id.length > EXPORT_PROFILE_ID_LIMIT || /[\s\u0000-\u001f\u007f]/.test(id)) return '';
+  return id;
+};
+
+// Multi-line fields drop control characters except tab/newline, preserving
+// printable text and line structure. HTML fragments are kept as authored.
+const cleanProfileText = (value, limit = EXPORT_PROFILE_TEXT_LIMIT) => {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, limit);
+};
+
+// A custom command template is one logical line; newlines become spaces so a
+// pasted multi-line value cannot silently turn into extra arguments.
+const cleanCommandTemplate = value => {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, EXPORT_PROFILE_TEXT_LIMIT);
+};
+
+const cleanHtmlFragment = value => {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\u0000/g, '').replace(/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, EXPORT_PROFILE_HTML_LIMIT);
+};
+
+const cleanThemeChoice = value => {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
+};
+
+/**
+ * One export profile. Unknown fields are dropped, invalid enum values fall
+ * back to safe defaults, and an entry without a valid id or display name is
+ * rejected with null so normalizeExportProfiles can skip it.
+ */
+function normalizeExportProfile(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = cleanProfileId(value.id);
+  const name = cleanName(value.name);
+  if (!id || !name) return null;
+  const format = typeof value.format === 'string' && EXPORT_PROFILE_FORMATS.includes(value.format) ? value.format : 'pdf';
+  const afterExport = typeof value.afterExport === 'string' && EXPORT_AFTER_ACTIONS.includes(value.afterExport)
+    ? value.afterExport : 'inherit';
+  return {
+    id,
+    name,
+    format,
+    theme: cleanThemeChoice(value.theme),
+    pdf: normalizePdfExport(value.pdf),
+    extraArgs: cleanProfileText(value.extraArgs),
+    customCommand: cleanCommandTemplate(value.customCommand),
+    appendHead: cleanHtmlFragment(value.appendHead),
+    appendBody: cleanHtmlFragment(value.appendBody),
+    afterExport
+  };
+}
+
+/** Bounded export profiles, unique by id and by display name (case-insensitive). */
+function normalizeExportProfiles(value) {
+  if (!Array.isArray(value)) return [];
+  const profiles = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  for (const entry of value) {
+    const profile = normalizeExportProfile(entry);
+    if (!profile) continue;
+    const idKey = profile.id.toLowerCase();
+    const nameKey = profile.name.toLowerCase();
+    if (seenIds.has(idKey) || seenNames.has(nameKey)) continue;
+    seenIds.add(idKey);
+    seenNames.add(nameKey);
+    profiles.push(profile);
+    if (profiles.length >= EXPORT_PROFILE_LIMIT) break;
+  }
+  return profiles;
+}
+
+// A command line tokenizer rather than a shell: quotes group whitespace, a
+// backslash escapes the next character outside single quotes, and no variable
+// expansion or globbing ever happens. Control characters other than ordinary
+// whitespace are refused instead of silently reaching argv.
+function tokenizeArguments(text) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) {
+    throw new Error('参数包含不支持的控制字符。');
+  }
+  const args = [];
+  const characters = [...text];
+  let current = '';
+  let quote = null;
+  let hasToken = false;
+  for (let index = 0; index < characters.length; index++) {
+    const character = characters[index];
+    if (character === '\\' && quote !== "'") {
+      const next = characters[index + 1];
+      const special = quote === '"' ? (next === '"' || next === '\\') : (next !== undefined && /[\s"'\\]/.test(next));
+      if (special) {
+        current += next;
+        index++;
+      } else {
+        current += character;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (quote) {
+      if (character === quote) { quote = null; continue; }
+      current += character;
+      hasToken = true;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(character)) {
+      if (hasToken) { args.push(current); current = ''; hasToken = false; }
+      continue;
+    }
+    current += character;
+    hasToken = true;
+  }
+  if (quote) throw new Error('参数格式不正确：引号未闭合。');
+  if (hasToken) args.push(current);
+  return args;
+}
+
+/**
+ * Parse one Pandoc extra-arguments string into argv. Returns [] for empty or
+ * non-string input; malformed quoting and control characters throw.
+ */
+function splitPandocArgs(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  return tokenizeArguments(text);
+}
+
+const COMMAND_PLACEHOLDERS = /\$\{(currentPath|outputPath|title)\}/g;
+
+/**
+ * Tokenize a custom export command template first, then replace the three
+ * documented placeholders inside each token. A value containing spaces or
+ * quotes therefore stays one argv element and can never change the command.
+ */
+function expandCustomCommand(template, values = {}) {
+  if (typeof template !== 'string' || !template.trim()) throw new Error('自定义导出命令为空。');
+  const args = tokenizeArguments(template);
+  if (!args.length) throw new Error('自定义导出命令为空。');
+  const variables = {
+    currentPath: typeof values.currentPath === 'string' ? values.currentPath : '',
+    outputPath: typeof values.outputPath === 'string' ? values.outputPath : '',
+    title: typeof values.title === 'string' ? values.title : ''
+  };
+  for (const value of Object.values(variables)) {
+    if (value.includes('\0')) throw new Error('自定义导出命令的替换值包含无效字符。');
+  }
+  return args.map(argument => argument.replace(COMMAND_PLACEHOLDERS, (_match, key) => variables[key]));
 }
 
 const escapeHTML = value => String(value).replace(/[&<>"']/g, character => (
@@ -181,11 +355,21 @@ module.exports = {
   PDF_TEXT_LIMIT,
   PDF_PRESET_LIMIT,
   PDF_PRESET_NAME_LIMIT,
+  EXPORT_PROFILE_LIMIT,
+  EXPORT_PROFILE_ID_LIMIT,
+  EXPORT_PROFILE_TEXT_LIMIT,
+  EXPORT_PROFILE_HTML_LIMIT,
+  EXPORT_PROFILE_FORMATS,
+  EXPORT_AFTER_ACTIONS,
   PNG_LIMITS,
   cleanText,
   cleanName,
   normalizePdfExport,
   normalizePdfPresets,
+  normalizeExportProfile,
+  normalizeExportProfiles,
+  splitPandocArgs,
+  expandCustomCommand,
   escapeHTML,
   hasPagePlaceholder,
   pdfTemplateHTML,

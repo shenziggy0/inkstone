@@ -1,0 +1,251 @@
+/* Inkstone built-in theme: Whitey (original stylesheet) */
+
+:root {
+  --bg-color: #fefefe;
+  --text-color: #2b2b2b;
+  --color-paper: #fefefe;
+  --color-ink: #2b2b2b;
+  --color-muted: #777777;
+  --color-rule: #e3e3e3;
+  --color-link: #3d5a73;
+  --color-code-bg: #f7f7f7;
+  --color-zebra: #fafafa;
+  --color-mark: #f5f0dc;
+}
+
+body {
+  margin: 0;
+  font-family: "Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
+  color: var(--text-color);
+  background-color: var(--bg-color);
+  line-height: 1.85;
+  -webkit-font-smoothing: antialiased;
+}
+
+#write {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 42px 0 110px;
+  font-size: 17px;
+  line-height: 1.85;
+  overflow-wrap: break-word;
+}
+
+#write h1,
+#write h2,
+#write h3,
+#write h4,
+#write h5,
+#write h6 {
+  margin-top: 1.8em;
+  margin-bottom: .8em;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #2b2b2b;
+}
+
+#write h1 {
+  padding-bottom: .5em;
+  font-size: 2.1em;
+  letter-spacing: .02em;
+  text-align: center;
+  border-bottom: 1px solid #e3e3e3;
+}
+
+#write h2 {
+  padding-bottom: .35em;
+  font-size: 1.55em;
+  border-bottom: 1px solid #ececec;
+}
+
+#write h3 {
+  font-size: 1.25em;
+}
+
+#write h4 {
+  font-size: 1.05em;
+}
+
+#write h5 {
+  font-size: .95em;
+}
+
+#write h6 {
+  font-size: .85em;
+  letter-spacing: .03em;
+  color: #8c8c8c;
+}
+
+#write p {
+  margin: 0 0 1.15em;
+  line-height: 1.85;
+  text-align: justify;
+  text-justify: inter-ideograph;
+}
+
+#write a {
+  color: #3d5a73;
+  text-decoration: none;
+  border-bottom: 1px solid #cdd6de;
+}
+
+#write a:hover {
+  color: #2f475c;
+  border-bottom-color: currentColor;
+}
+
+#write strong {
+  font-weight: 600;
+}
+
+#write blockquote {
+  margin: 1.5em 0;
+  padding: 1em 1.4em;
+  font-style: italic;
+  color: #5e5e5e;
+  background-color: #f7f7f7;
+  border-left: 2px solid #dcdcdc;
+  border-radius: 2px;
+}
+
+#write blockquote > :first-child {
+  margin-top: 0;
+}
+
+#write blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+#write code {
+  padding: .1em .35em;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: .86em;
+  color: #444444;
+  background-color: #f4f4f4;
+  border: 1px solid #ececec;
+  border-radius: 2px;
+}
+
+#write pre {
+  margin: 1.5em 0;
+  padding: 18px 20px;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #333333;
+  background-color: #f7f7f7;
+  border: 1px solid #ececec;
+  border-radius: 3px;
+  overflow: auto;
+  white-space: pre;
+}
+
+#write pre code {
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: inherit;
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+#write pre.mermaid,
+#write pre.diagram {
+  padding: 0;
+  background-color: transparent;
+  border: 0;
+  text-align: center;
+  white-space: normal;
+}
+
+#write table {
+  width: 100%;
+  margin: 1.5em 0;
+  font-size: .93em;
+  border-collapse: collapse;
+}
+
+#write th,
+#write td {
+  padding: 9px 12px;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid #e8e8e8;
+}
+
+#write th {
+  font-weight: 600;
+  color: #444444;
+  border-top: 1px solid #dcdcdc;
+  border-bottom: 1px solid #cfcfcf;
+  background-color: transparent;
+}
+
+#write table tr:nth-child(2n) {
+  background-color: #fafafa;
+}
+
+#write hr {
+  height: 0;
+  margin: 2.4em 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid #e3e3e3;
+}
+
+#write img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.6em auto;
+  border-radius: 2px;
+}
+
+#write ul,
+#write ol {
+  margin: 0 0 1.15em;
+  padding-left: 1.9em;
+}
+
+#write li + li {
+  margin-top: .25em;
+}
+
+#write .task-list-item {
+  list-style: none;
+}
+
+#write .task-list-item-checkbox {
+  margin-right: .45em;
+  accent-color: #7b8b9a;
+}
+
+#write mark {
+  color: inherit;
+  background-color: #f5f0dc;
+}
+
+#write .front-matter {
+  margin: 0 0 1.5em;
+  padding: 14px 18px;
+  font-size: .86em;
+  color: #666666;
+  background-color: #f7f7f7;
+  border: 1px solid #ececec;
+  border-radius: 2px;
+}
+
+#write .toc {
+  padding-left: 18px;
+  border-left: 2px solid #e3e3e3;
+}
+
+#write .code-language {
+  font-size: 12px;
+  color: #8c8c8c;
+}
+
+#write .footnote-ref {
+  color: #5e7a94;
+}

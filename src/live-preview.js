@@ -37,6 +37,7 @@
 
 import { EMOJI } from './emoji.js';
 import { documentLines, frontMatterRange, decodeEntity, referenceLabel, syntaxParser } from './md-syntax.js';
+import { punctuationRemapState, remapUnicodePunctuation } from './markdown.js';
 
 // The editor slices blocks with these line offsets, so they are part of this
 // module's API.
@@ -636,7 +637,11 @@ export function liveBlock(document, startLine, endLine, editingLines, caretLines
     caretLines = new Map(caretLines);
     caretLines.set(0, caretLines.get(0).map(col => Math.max(0, col - 1)));
   }
-  const parseText = maskBlockLines(texts, startLine, editingLines, caretLines);
+  const rawParseText = maskBlockLines(texts, startLine, editingLines, caretLines);
+  const remap = punctuationRemapState();
+  // Same 1:1 mapping as the reading view so the active block and rendered
+  // blocks agree on which characters are syntax; offsets are unchanged.
+  const parseText = remap.active ? remapUnicodePunctuation(rawParseText, { quotes: remap.quotes }) : rawParseText;
   const stack = [];
   syntaxParser.parse(parseText).iterate({
     from: 0, to: parseText.length,

@@ -42,8 +42,9 @@ export function printHTML(title, body, css, { theme = 'light', ui = 'typora', he
 }
 
 /** The current self-contained styled export, kept byte-compatible with the old path. */
-export function styledHTML(title, body, css) {
-  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeText(title)}</title><style>${inlineCSS(css)}\nhtml,body{background:var(--inkstone-theme-paper,#fff);color:var(--inkstone-theme-ink,#333)}body{overflow:auto!important;display:block!important;height:auto!important;padding:48px!important}.prose{max-width:800px;margin:auto}</style><body><article class="prose write-surface">${body}</article></body></html>`;
+export function styledHTML(title, body, css, { theme = null } = {}) {
+  const safeTheme = ['light', 'dark', 'sepia'].includes(theme) ? ` data-theme="${theme}"` : '';
+  return `<!doctype html><html lang="zh-CN"${safeTheme}><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeText(title)}</title><style>${inlineCSS(css)}\nhtml,body{background:var(--inkstone-theme-paper,#fff);color:var(--inkstone-theme-ink,#333)}body{overflow:auto!important;display:block!important;height:auto!important;padding:48px!important}.prose{max-width:800px;margin:auto}</style><body><article class="prose write-surface">${body}</article></body></html>`;
 }
 
 /**

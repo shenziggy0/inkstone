@@ -67,6 +67,10 @@ export function browserBridge() {
       return navigator.clipboard.writeText(text);
     },
     readClipboardText: () => navigator.clipboard?.readText() ?? Promise.resolve(''),
+    readClipboardPayload: async () => ({ text: (await navigator.clipboard?.readText?.()) || '', html: '' }),
+    copyImageContent: unavailable, duplicateDocument: unavailable, moveDocumentTo: unavailable,
+    fileInfo: unavailable, revealInTree: unavailable, reopenWithEncoding: unavailable,
+    moveTabToNewWindow: unavailable, mergeAllWindows: async () => [],
     capabilities: () => ({ installed: false, version: null, platform: navigator.platform }),
     copyImage: unavailable, copyImagePath: unavailable, chooseImageRoot: unavailable, newWindow: () => { window.open(location.href, '_blank'); return true; }, appMenu: () => false,
   };

@@ -1,3 +1,4 @@
+import { applyUiLanguage, translateText, translateDom, activeUiLanguage } from './i18n.js';
 import './styles.css';
 import './workspace.css';
 import './writing.css';
@@ -12,12 +13,17 @@ import { openResources, preparePastedImage, installImageResize } from './resourc
 import { workspaceHTML, toolbarMenuHTML, preferencesHTML, previewPreferences, installSheetDrag } from './workspace.js';
 import { icon } from './icons.js';
 import { ensureMathEngine } from './math-engine.js';
-import { createEditor, LIVE_PREVIEW_LIMIT, livePreviewFallbackMessage } from './editor.js';
-import { escapeHTML, headings, statistics, draftTitleFromSource, renderMarkdown, renderSelectedMarkdown, renderDiagrams, refreshDiagrams, tableSourceRanges, setMathNumbering, setImageRootSetting, setFrontMatterImageRoot } from './markdown.js';
+import { createEditor, LIVE_PREVIEW_LIMIT, livePreviewFallbackMessage, setEditorDefaults } from './editor.js';
+import { escapeHTML, headings, statistics, draftTitleFromSource, renderMarkdown, renderSelectedMarkdown, renderDiagrams, refreshDiagrams, tableSourceRanges, setMathNumbering, setImageRootSetting, setFrontMatterImageRoot, setRenderPreferences } from './markdown.js';
 import { replaceFrontMatterImageRoot } from '../electron/front-matter.mjs';
-import { parseTables, serializeTable, setCell, insertRow, removeRow, insertColumn, removeColumn, setAlignment, columnWidthEdit, tableMoveEdit } from './table.js';
+import { parseTables, serializeTable, setCell, insertRow, removeRow, insertColumn, removeColumn, setAlignment, columnWidthEdit, tableMoveEdit, containerPrefix, tableCellRanges, moveRow, moveColumn } from './table.js';
 import { compareLines, renderDiffRows, POSITIONAL_DIFF_NOTE } from './diff.js';
 import { parseSections, moveSection } from './outline.js';
+import { reindentFenceBody } from './code-indent.js';
+import { blockBoundsAt, insertParagraphEdit } from './block-insert.js';
+import { insertFootnote } from './footnote-insert.js';
+import { zoomImageInText } from './image-zoom.js';
+import { cleanMatchedPaste } from './paste-style.js';
 import { welcome } from './welcome.js';
 import { ensureLanguages } from './highlight.js';
 import { splitLinkTarget, headingForAnchor, safeDecode } from './links.js';
@@ -27,7 +33,7 @@ import { EMOJI } from './emoji.js';
 
 // Exports may start before the first preview completed or from source mode.
 function ensureRenderers(source) {
-  return Promise.all([ensureLanguages(source), /\$|\\[[(]/.test(source) && ensureMathEngine()]);
+  return Promise.all([ensureLanguages(source), /\$|\\[[(]|```\s*math\b/i.test(source) && ensureMathEngine()]);
 }
 
 const native = !!window.desktop;
@@ -71,6 +77,16 @@ let selectionTimer = 0, selectingWithPointer = false, selectionComposing = false
 let dismissedSelection;
 const selectionTools = $('#selection-tools');
 
+const localizeText = text => activeUiLanguage() === 'en' ? translateText(text, 'en') : text;
+function refreshNotificationLanguage() {
+  const node = $('#notification');
+  if (!node?.dataset.sourceText) return;
+  const message = node.querySelector('.notification-message');
+  if (message) message.textContent = localizeText(node.dataset.sourceText);
+  for (const button of node.querySelectorAll('[data-notification-label]')) {
+    button.textContent = localizeText(button.dataset.notificationLabel);
+  }
+}
 function notify(message, error = false, exportPath) {
   const node = $('#notification');
   if (notify.exportPath && notify.exportPath !== exportPath) {
@@ -78,7 +94,12 @@ function notify(message, error = false, exportPath) {
   }
   notify.exportPath = native ? exportPath : undefined;
   node.classList.toggle('has-export-actions', !!notify.exportPath);
-  node.textContent = message; node.classList.toggle('error', error); node.hidden = false;
+  node.dataset.sourceText = String(message ?? '');
+  const content = document.createElement('span');
+  content.className = 'notification-message';
+  content.textContent = localizeText(message);
+  node.replaceChildren(content);
+  node.classList.toggle('error', error); node.hidden = false;
   clearTimeout(notify.timer);
   if (exportPath && native) {
     const actions = document.createElement('div');
@@ -86,7 +107,8 @@ function notify(message, error = false, exportPath) {
     for (const [action, label] of [['open', '打开文件'], ['reveal', '在文件夹中显示'], ['dismiss', '关闭']]) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = label;
+      button.dataset.notificationLabel = label;
+      button.textContent = localizeText(label);
       button.addEventListener('click', async () => {
         if (action === 'dismiss') {
           node.hidden = true;
@@ -113,8 +135,9 @@ if (native) {
   installLinkPreview({ current, api });
 }
 const cleanWelcome = doc => doc && doc.id === welcomeId && !doc.dirty && !doc.path;
+const isUntitledName = name => /^未命名(\.[A-Za-z0-9]+)?$/.test(String(name || ''));
 function draftTitle(doc) {
-  if (doc.path || doc.name !== '未命名.md') return doc.name;
+  if (doc.path || !isUntitledName(doc.name)) return doc.name;
   if (doc.titleSource === doc.content) return doc.title;
   const title = draftTitleFromSource(doc.content);
   doc.titleSource = doc.content;
@@ -269,7 +292,7 @@ function refreshSearch() {
 async function flush(doc = current()) {
   if (!doc) return;
   clearTimeout(doc.timer);
-  const proposedName = !doc.path && doc.name === '未命名.md' ? displayName(doc) : undefined;
+  const proposedName = !doc.path && isUntitledName(doc.name) ? displayName(doc) : undefined;
   const anchors = doc.path ? [...(doc.pendingNoteAnchors?.values() || [])] : undefined;
   await api('updateDocument', doc.id, doc.content, proposedName, anchors);
   if (!doc.path || !doc.dirty) await persistWritingAnchors(doc);
@@ -290,6 +313,8 @@ function updateChrome() {
   // The filename remains visible even when the tab strip is folded away.
   $('#location').textContent = `${doc.dirty ? '• ' : ''}${title}`;
   $('#location').title = doc.path || title;
+  const windowTitle = $('#window-title');
+  if (windowTitle) windowTitle.textContent = `${doc.dirty ? '• ' : ''}${title} — 墨页`;
   $('#save-status').textContent = doc.error || (doc.dirty ? '有未保存的更改' : doc.path ? '已保存' : isWelcome ? '可编辑示例' : '未保存到文件');
   $('#save-status').classList.toggle('status-error', !!doc.error);
   $('#save-status').dataset.state = doc.error ? 'error' : doc.dirty ? 'dirty' : doc.path ? 'saved' : 'draft';
@@ -306,6 +331,7 @@ function updateChrome() {
   navigationKey = key;
   drawOpenDocuments();
   document.body.classList.toggle('many-documents', documents.size > 1);
+  renderOutlinePopover();
   const tabs = $('#document-tabs');
   // A close/save may finish after the user has already focused another tab.
   const focusedId = tabs.querySelector('[role="tab"]:focus')?.dataset.document;
@@ -354,7 +380,48 @@ function updateStats() {
   updateCount($('#word-count'), stats.words);
   updateCount($('#char-count'), stats.characters);
   $('#statistics').title = `${stats.lines} 行 · 不含空格 ${stats.nonWhitespace} 字符 · 约 ${stats.minutes} 分钟阅读`;
-  $('#encoding').textContent = `UTF-8${doc.content.startsWith('\uFEFF') ? ' BOM' : ''} · ${doc.content.includes('\r\n') ? 'CRLF' : 'LF'}`;
+  $('#encoding').textContent = `${doc.encoding || 'UTF-8'}${doc.content.startsWith('\uFEFF') ? ' BOM' : ''} · ${doc.content.includes('\r\n') ? 'CRLF' : 'LF'}`;
+  if (!$('#word-count-popover')?.hidden) renderWordCountPopover();
+  if (!$('#outline-popover')?.hidden) renderOutlinePopover();
+}
+function paragraphCount(content) {
+  return String(content || '').split(/\r?\n[ \t]*\r?\n/).filter(block => block.trim()).length;
+}
+function renderWordCountPopover() {
+  const node = $('#word-count-popover');
+  const doc = current();
+  if (!node || !doc) return;
+  const stats = doc.statistics || statistics(doc.content);
+  const rows = [
+    ['字数', stats.words], ['字符数', stats.characters],
+    ['词数', stats.words], ['行数', stats.lines],
+    ['段落数', paragraphCount(doc.content)], ['预计阅读时间', `${stats.minutes} 分钟`]
+  ];
+  node.innerHTML = `<h3>字数统计</h3><div class="word-count-grid">${rows.map(([label, value]) => `<div><strong>${escapeHTML(String(value))}</strong>${escapeHTML(label)}</div>`).join('')}</div>`;
+  translateDom(node);
+}
+function renderOutlinePopover() {
+  const node = $('#outline-popover');
+  const doc = current();
+  if (!node || !doc) return;
+  const items = headings(doc.content);
+  node.innerHTML = `<h3>大纲</h3>${items.length
+    ? `<div class="outline-popover-list">${items.map(item => `<button type="button" data-line="${item.line}" style="padding-left:${8 + Math.max(0, item.level - 1) * 12}px">${escapeHTML(item.title)}</button>`).join('')}</div>`
+    : '<p class="dialog-description">文稿中还没有标题。</p>'}`;
+  translateDom(node);
+}
+function toggleStatusPopover(which) {
+  const target = which === 'outline' ? $('#outline-popover') : $('#word-count-popover');
+  const other = which === 'outline' ? $('#word-count-popover') : $('#outline-popover');
+  if (!target) return;
+  if (other) other.hidden = true;
+  const show = target.hidden;
+  if (show) {
+    if (which === 'outline') renderOutlinePopover(); else renderWordCountPopover();
+    const anchor = $('#statistics').getBoundingClientRect();
+    target.style.right = `${Math.max(12, Math.round(window.innerWidth - anchor.right))}px`;
+  }
+  target.hidden = !show;
 }
 /**
  * The sidebar lists every open document: name, unsaved marker, current item,
@@ -431,11 +498,18 @@ function drawSidebar() {
     }).join('');
     // The tree owns the create / rename / trash actions: a small toolbar for the
     // common ones, and a native context menu on every entry.
+    const normalizeFolderPath = value => {
+      const normalized = String(value || '').replaceAll('\\', '/');
+      return appPlatform === 'win32' ? normalized.toLowerCase() : normalized;
+    };
+    const folderPinned = !!folder && (Array.isArray(prefs.pinnedFolders) ? prefs.pinnedFolders : [])
+      .some(entry => normalizeFolderPath(entry) === normalizeFolderPath(folder.path));
     const toolbar = folder ? `<div class="file-tree-toolbar">
       <button data-file-op="new-file" title="新建文件" aria-label="新建文件">${icon('filePlus')}</button>
       <button data-file-op="new-folder" title="新建文件夹" aria-label="新建文件夹">${icon('folderPlus')}</button>
       <button data-command="sort-files" title="反转名称排序" aria-label="反转名称排序" aria-pressed="${!!prefs.reverseFiles}">${icon('sort')}</button>
       <button data-file-op="refresh" title="刷新文件树" aria-label="刷新文件树">${icon('refresh')}</button>
+      <button data-file-op="pin-folder" title="${folderPinned ? '取消固定当前文件夹' : '固定当前文件夹'}" aria-label="${folderPinned ? '取消固定当前文件夹' : '固定当前文件夹'}" aria-pressed="${folderPinned}">${icon('pin')}</button>
     </div>` : '';
     container.innerHTML = toolbar + (folder ? renderEntries(folder.entries) || '<div class="empty-state">没有匹配的 Markdown 文件</div>' : '<div class="empty-state"><p>让文件留在自己的位置</p><small>打开一个文件夹，浏览其中的 Markdown 文档。</small><button class="primary" data-command="folder">打开文件夹</button></div>');
   }
@@ -637,6 +711,13 @@ function applyPathUpdates(records) {
 async function runFileOperation(action, target, isDirectory) {
   if (!folder) { notify('请先打开文件夹。', true); return; }
   try {
+    if (action === 'pin-folder') {
+      const result = await api('togglePinFolder', target || folder.path);
+      prefs = { ...prefs, pinnedFolders: Array.isArray(result?.pinnedFolders) ? result.pinnedFolders : [] };
+      drawSidebar();
+      notify(result?.pinned ? '已固定当前文件夹' : '已取消固定当前文件夹');
+      return;
+    }
     if (action === 'refresh') {
       folder = (await api('refreshFolder')) || folder;
       drawSidebar();
@@ -1077,7 +1158,7 @@ function selectionChanged(doc, update) {
   const pos = update.state.selection.main.head;
   // Only a naked caret should recentre the viewport. Recentring on a growing
   // selection makes drag-select fight the scrolling underneath the pointer.
-  if (prefs?.typewriter && update.selectionSet && update.state.selection.main.empty) queueMicrotask(() => { if (update.view.dom.isConnected) update.view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) }); });
+  if (prefs?.typewriter && prefs.typewriterCenter !== false && update.selectionSet && update.state.selection.main.empty) queueMicrotask(() => { if (update.view.dom.isConnected) update.view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) }); });
 }
 // Imported here to keep the editor implementation's public API small.
 import { EditorView } from '@codemirror/view';
@@ -1153,7 +1234,8 @@ async function addDocument(record, focusEditor) {
       if (sideMode === 'outline' || sideMode === 'articles' || doc.id === welcomeId) drawSidebar();
     }, 180);
   }, update => selectionChanged(doc, update), command => runCommand(command), file => insertImage(file, doc), href => navigateLink(href), input => linkSuggestions(doc, input));
-  doc.editor.setSpellcheck(prefs.spellcheck);
+  doc.editor.setSpellcheck(!!(prefs.spellcheck || prefs.spellCheckWhileTyping));
+  doc.editor.setReadOnly(!!prefs.readOnly);
   doc.editor.view.scrollDOM.addEventListener('scroll', () => {
     if (doc.id !== activeId) return;
     updateScrollEdge(doc);
@@ -1223,7 +1305,20 @@ async function adoptFolderFromMain() {
 function activate(id, focusEditor = current()?.mount?.contains(document.activeElement)) {
   // An in-cell draft belongs to the outgoing document. Commit it before its
   // mount is detached; the background flush / autosave path never does this.
-  if (activeId && activeId !== id) documents.get(activeId)?.editor?.commitActiveCell();
+  if (activeId && activeId !== id) {
+    const outgoing = documents.get(activeId);
+    outgoing?.editor?.commitActiveCell();
+    // Files → "Save without asking when switch files on side panel": named
+    // dirty documents are written to disk instead of waiting for Save. Untitled
+    // drafts still keep their edits and keep showing the dirty marker.
+    if (prefs?.saveWithoutAsking && outgoing?.path && outgoing.dirty) {
+      save(outgoing).catch(error => {
+        outgoing.error = '保存失败';
+        notify(error.message, true);
+        updateChrome();
+      });
+    }
+  }
   if (activeId !== id) {
     if (current() && !bootstrapping) cacheView(current());
     hideSelectionTools();
@@ -1304,6 +1399,7 @@ async function applySavedDocument(doc, saved) {
   applyImageRootRewrite(doc, saved.imageRootRewrite);
   doc.path = saved.path;
   doc.name = saved.name;
+  if (saved.encoding) doc.encoding = saved.encoding;
   doc.savedContent = saved.content;
   doc.recovered = !!saved.recovered;
   doc.error = '';
@@ -1334,6 +1430,9 @@ async function saveNow(doc, saveAs, { commitCell = false } = {}) {
     // and background flushes call here without the flag and must leave the
     // active cell (and its focus) alone.
     if (commitCell) doc.editor.commitActiveCell({ focus: true });
+    // Typora's Edit → Line Endings → Insert Final New Line On Save: the real
+    // editor text gets the break so the saved file and savedContent stay equal.
+    if (prefs.insertFinalNewLine && doc.content && !/[\r\n]$/.test(doc.content)) doc.editor.appendTrailingNewline();
     doc.savingContent = doc.content;
     await flush(doc);
     const saved = await api('saveDocument', doc.id, saveAs);
@@ -1435,6 +1534,7 @@ async function applyDiskVersion(id, record) {
   const doc = documents.get(id);
   if (!doc) return;
   doc.savedContent = record.content;
+  if (record.encoding) doc.encoding = record.encoding;
   doc.error = '';
   doc.editor.setContent(record.content);
   doc.dirty = doc.content !== record.content;
@@ -1491,14 +1591,34 @@ async function resolveExternalPrompt(action) {
   }
   showNextExternalPrompt();
 }
+// Inkstone ships six original built-in themes styled after common layouts; they
+// are opened through the same local-only loader as user themes (the bundled CSS
+// stays self-contained and uses system font stacks only, nothing leaves the app).
+const BUILTIN_THEMES = [
+  ['builtin:github', 'Github'], ['builtin:gothic', 'Gothic'], ['builtin:newsprint', 'Newsprint'],
+  ['builtin:night', 'Night'], ['builtin:pixyll', 'Pixyll'], ['builtin:whitey', 'Whitey']
+];
+const THEME_LABELS = {
+  system: '跟随系统', light: '浅色', dark: '深色', sepia: '纸张',
+  ...Object.fromEntries(BUILTIN_THEMES)
+};
+const THEME_IDS = new Set(['system', 'light', 'dark', 'sepia', ...BUILTIN_THEMES.map(([id]) => id)]);
+const isLinkedTheme = value => String(value).startsWith('custom:') || String(value).startsWith('builtin:');
+const isDarkThemeId = value => value === 'dark' || value === 'builtin:night';
+function activeThemeId() {
+  if (prefs.theme === 'system') {
+    if (!systemDark.matches) return 'light';
+    return prefs.useSeparateDarkTheme !== false && prefs.themeDark ? prefs.themeDark : 'dark';
+  }
+  return prefs.theme;
+}
 async function applyCustomTheme(value) {
   // Theme reads are asynchronous. A slower older read must not overwrite the
   // theme the user selected afterwards, including a switch back to built-in.
   const request = ++customThemeSeq;
-  const custom = String(value).startsWith('custom:') ? value.slice(7) : '';
-  if (!custom) { document.getElementById('custom-theme')?.remove(); return; }
+  if (!isLinkedTheme(value)) { document.getElementById('custom-theme')?.remove(); return; }
   let css;
-  try { css = await api('readTheme', custom); }
+  try { css = await api('readTheme', value); }
   catch (error) { if (request === customThemeSeq) throw error; return; }
   if (request !== customThemeSeq) return;
   const node = document.getElementById('custom-theme') || Object.assign(document.createElement('style'), { id: 'custom-theme' });
@@ -1522,15 +1642,23 @@ async function zoomWindow(delta) {
   titleBarInfo.zoom = await api('zoom', delta);
   sizeTitleBar();
 }
+function effectiveUiLanguage() {
+  if (prefs.language === 'en') return 'en';
+  if (prefs.language === 'zh-Hans') return 'zh-Hans';
+  return /^zh/i.test(navigator.language || '') ? 'zh-Hans' : 'en';
+}
 function applyPreferences() {
-  const custom = String(prefs.theme).startsWith('custom:');
-  const theme = prefs.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : custom ? 'light' : prefs.theme;
+  applyUiLanguage(effectiveUiLanguage());
+  refreshNotificationLanguage();
+  const themeId = activeThemeId();
+  const custom = isLinkedTheme(themeId);
+  const theme = custom ? (isDarkThemeId(themeId) ? 'dark' : 'light') : isDarkThemeId(themeId) ? 'dark' : themeId;
   document.documentElement.dataset.theme = theme;
   document.documentElement.toggleAttribute('data-custom-theme', custom);
   document.documentElement.dataset.editorFont = prefs.editorFont || 'system';
   document.documentElement.dataset.paragraphMoves = prefs.paragraphMoves ? 'on' : 'off';
   document.documentElement.dataset.toolbar = prefs.toolbarStyle || 'standard';
-  document.documentElement.style.setProperty('--editor-size', `${prefs.fontSize}px`);
+  document.documentElement.style.setProperty('--editor-size', `${prefs.fontSizeMode === 'custom' ? prefs.fontSize : 16}px`);
   document.documentElement.style.setProperty('--editor-width', `${prefs.lineWidth}px`);
   document.documentElement.style.setProperty('--sidebar-width', `${Number(prefs.sidebarWidth) || 240}px`);
   $('#sidebar-resizer').setAttribute('aria-valuenow', Number(prefs.sidebarWidth) || 240);
@@ -1548,11 +1676,50 @@ function applyPreferences() {
   $('[data-command="focus"]').setAttribute('aria-pressed', String(!!prefs.focus));
   const themeButton = $('.status-actions [data-command="theme"]');
   themeButton.innerHTML = icon(theme === 'dark' ? 'moon' : theme === 'sepia' ? 'sun' : 'theme');
-  themeButton.title = `切换主题（当前${{ dark: '深色', sepia: '纸张', light: '浅色' }[theme]}）`;
+  themeButton.title = `切换主题（当前${THEME_LABELS[themeId] || (custom ? themeId.replace(/^(custom|builtin):/, '') : theme)}）`;
   $('.topbar [data-command="source"]').setAttribute('aria-pressed', String(sourceMode));
   document.body.classList.toggle('focus-mode', prefs.focus);
   document.body.classList.toggle('typewriter-mode', prefs.typewriter);
+  document.body.classList.toggle('read-only', !!prefs.readOnly);
+  document.body.classList.toggle('statusbar-hidden', prefs.statusBarVisible === false);
+  document.body.classList.toggle('hide-toolbar', prefs.showEditorToolbar === false);
+  document.body.classList.toggle('show-editor-toolbar', prefs.showEditorToolbar === true);
+  document.body.classList.toggle('hide-word-count', prefs.alwaysShowWordCount === false);
+  document.body.classList.toggle('hide-tab-bar', prefs.showTabs === false);
+  document.body.classList.toggle('code-nowrap', prefs.codeAutoWrap === false);
+  document.body.classList.toggle('indent-first-line', !!(prefs.firstLineIndent || prefs.indentFirstLine));
+  const windowStyle = prefs.windowStyle === 'classic' ? 'classic' : 'seamless';
+  document.body.classList.toggle('window-style-classic', windowStyle === 'classic');
+  document.body.classList.toggle('window-style-seamless', windowStyle === 'seamless');
+  document.documentElement.dataset.windowStyle = windowStyle;
+  syncPrintPageCSS();
+  setEditorDefaults({
+    lineEnding: prefs.defaultLineEnding === 'crlf' ? 'crlf' : 'lf',
+    autoPairBrackets: prefs.autoPairBrackets !== false,
+    autoPairMarkdown: prefs.autoPairMarkdown === true,
+    emojiAutocomplete: prefs.emojiAutocomplete !== false,
+    indentSize: Number(prefs.indentSize) || 2,
+    smartPunctuation: prefs.smartPunctuation,
+    smartQuotes: !!prefs.smartQuotes,
+    smartDashes: !!prefs.smartDashes,
+    smartQuotesStyle: prefs.smartQuotesStyle || 'curly',
+    codeShiftTabIndent: !!prefs.codeShiftTabIndent,
+    showSourceOnFocus: !!prefs.showSourceOnFocus,
+    prettyIndentation: !!prefs.prettyIndentation
+  });
   document.body.classList.toggle('math-numbering', !!prefs.mathNumbering);
+  // Syntax switches (Preferences → Markdown) are module-level parser options;
+  // a change invalidates the block cache exactly like formula numbering does.
+  if (setRenderPreferences({
+    autoLinks: prefs.autoLinks, inlineMath: prefs.inlineMath, subscript: prefs.subscript, superscript: prefs.superscript,
+    highlight: prefs.highlight, diagrams: prefs.diagrams, alertBlock: prefs.alertBlock,
+    codeLineNumbers: !!prefs.codeLineNumbers,
+    mathBrackets: prefs.mathBrackets !== false, mathCodeBlock: prefs.mathCodeBlock !== false,
+    mathPhysics: !!prefs.mathPhysics, mathLegacyInline: !!prefs.mathLegacyInline, remapPunctuation: !!prefs.remapPunctuation, visibleBreak: !!prefs.visibleBreak,
+    preserveSingleLineBreak: prefs.preserveSingleLineBreak, smartPunctuation: prefs.smartPunctuation
+  })) {
+    for (const doc of documents.values()) doc.editor.refreshRendered();
+  }
   // Auto-numbering is now part of the rendered KaTeX tree (so `\ref` and the
   // HTML export agree with the screen). A preference change must therefore
   // invalidate the per-document block cache and refresh every open editor.
@@ -1566,16 +1733,49 @@ function applyPreferences() {
   }
   document.body.classList.toggle('heading-numbering', !!prefs.headingNumbering);
   document.body.classList.toggle('hide-formatbar', prefs.showFormatbar === false);
-  const themeKey = custom ? prefs.theme : theme;
-  const themeUpdate = applyCustomTheme(prefs.theme);
+  const themeKey = theme;
+  const themeUpdate = applyCustomTheme(themeId);
   const request = customThemeSeq;
   themeUpdate.then(() => {
     if (request !== customThemeSeq) return;
     return refreshDiagrams(document, themeKey);
   }).catch(error => notify(error.message, true));
-  for (const doc of documents.values()) doc.editor.setSpellcheck(prefs.spellcheck);
+  for (const doc of documents.values()) {
+    doc.editor.setSpellcheck(!!(prefs.spellcheck || prefs.spellCheckWhileTyping));
+    doc.editor.setReadOnly(!!prefs.readOnly);
+    doc.editor.setAutoPair?.(prefs.autoPairBrackets !== false, prefs.autoPairMarkdown === true);
+    doc.editor.setIndentSize?.(Number(prefs.indentSize) || 2);
+    doc.editor.setShowSourceOnFocus?.(prefs.showSourceOnFocus === true);
+  }
 }
-async function setPreferences(patch) { prefs = { ...prefs, ...patch }; applyPreferences(); await api('settings', patch); }
+function syncPrintPageCSS() {
+  const config = { ...defaultPdfExport(), ...(prefs?.pdfExport || {}) };
+  const existing = document.getElementById('print-page-style');
+  if (config.pageSize === 'css' && config.margins === 'css' && !config.landscape) {
+    existing?.remove();
+    return;
+  }
+  const margin = ({ css: '20mm 18mm', normal: '1in', narrow: '0.5in', wide: '1.5in' })[config.margins] || '20mm 18mm';
+  const size = config.pageSize === 'css' ? '' : `size:${config.pageSize}${config.landscape ? ' landscape' : ''};`;
+  let node = existing;
+  if (!node) {
+    node = document.createElement('style');
+    node.id = 'print-page-style';
+    document.head.append(node);
+  }
+  node.textContent = `@page{${size}margin:${margin};}`;
+}
+async function setPreferences(patch) {
+  const next = { ...patch };
+  if ('firstLineIndent' in next || 'indentFirstLine' in next) {
+    const value = !!(next.firstLineIndent ?? next.indentFirstLine);
+    next.firstLineIndent = value;
+    next.indentFirstLine = value;
+  }
+  prefs = { ...prefs, ...next };
+  applyPreferences();
+  await api('settings', next);
+}
 const sidebarPreference = () => prefs?.uiMode === 'workbench' ? 'workbenchSidebarVisible' : 'sidebarVisible';
 function syncSidebar() {
   const drawer = compactLayout.matches && compactSidebarOpen;
@@ -1638,6 +1838,7 @@ function dialogContent(title, body) {
   dialogPurpose = 'other';
   $('#dialog').style.removeProperty('--sheet-drag');
   $('#dialog-content').innerHTML = `<div class="sheet-grabber" aria-hidden="true"></div><div class="dialog-heading"><h2 id="dialog-title">${title}</h2><button class="icon-button" data-dismiss aria-label="关闭对话框">${icon('close')}</button></div>${body}`;
+  translateDom($('#dialog-content'));
 }
 function showDialog(title, body, purpose = 'other') {
   if (purpose !== 'external') deferExternalPrompt();
@@ -1676,6 +1877,9 @@ const paletteCommands = () => [
   ['复制为 HTML', 'copy-html', '编辑', ''],
   ...(native ? [['复制选区为图片', 'copy-selection-image', '编辑', ''], ['留个续写提示', 'writing-note-add', '编辑', '']] : []),
   ['粘贴为纯文本', 'paste-plain', '编辑', `${modKey}⇧V`],
+  ['粘贴并匹配样式', 'paste-match-style', '编辑', ''],
+  ['复制图片内容', 'copy-image-content', '编辑', ''],
+  ['立即检查文稿', 'spellcheck-document', '编辑', ''],
   ['清除格式', 'clear-format', '编辑', `${modKey}\\`],
   ['插入表格', 'table', '段落', `${modKey}T`],
   ['表格图形化编辑…', 'edit-table', '段落', ''],
@@ -1685,7 +1889,12 @@ const paletteCommands = () => [
   ['插入图表', 'diagram', '段落', `${modKey}Alt+D`],
   ['插入文内目录', 'toc', '段落', ''],
   ['插入图片…', 'image', '段落', ''],
+  ['插入网络图片…', 'image-insert-online', '段落', ''],
   ['设置文档图片根目录…', 'image-root', '段落', ''],
+  ['自动缩进选中代码', 'code-auto-indent-selected', '段落', ''],
+  ['自动缩进整段代码', 'code-auto-indent-whole', '段落', ''],
+  ['复制代码内容', 'code-copy-content', '段落', ''],
+  ['重新加载所有图片', 'image-reload-all', '格式', ''],
   ['源码模式', 'source', '视图', `${modKey}/`],
   ['切换侧边栏', 'sidebar', '视图', `${modKey}⇧L`],
   ['切换布局（简洁写作 / 完整工作台）', 'toggle-ui', '视图', ''],
@@ -1695,7 +1904,14 @@ const paletteCommands = () => [
   ['专注模式', 'focus', '视图', 'F8'],
   ['打字机模式', 'typewriter', '视图', 'F9'],
   ['切换主题', 'theme', '视图', ''],
+  ['显示标签栏', 'toggle-tab-bar', '视图', ''],
+  ['工具栏', 'toggle-editor-toolbar', '视图', ''],
+  ['切换字数统计浮窗', 'word-count-popover', '视图', ''],
+  ['切换大纲浮窗', 'outline-popover', '视图', ''],
+  ['移到新窗口', 'move-tab-to-new-window', '窗口', ''],
+  ['合并所有窗口', 'merge-all-windows', '窗口', ''],
   ['偏好设置…', 'settings', '视图', `${modKey},`],
+  ['导出设置…', 'export-profiles', '文件', ''],
   ['文稿信息与章节折叠', 'inspect', '视图', ''],
   ...(native ? [['跨文稿搜索标题','heading-search','文件','']] : []),
   ['上移段落', 'paragraph-up', '段落', ''], ['下移段落', 'paragraph-down', '段落', ''],
@@ -1703,12 +1919,19 @@ const paletteCommands = () => [
   ['固定 / 取消固定标签', 'pin', '视图', ''],
   ['关闭其他标签', 'close-others', '视图', ''],
   ...(native ? [
-    ['写作台 · 继续写作', 'desk', '文件', modKey + '⇧D'],
+    ['写作台 · 继续写作', 'desk', '文件', modKey + '⇧Y'],
     ['草稿箱', 'drafts', '文件', ''], ['放入草稿箱', 'park-draft', '文件', ''],
     ['收藏 / 取消收藏文稿', 'favorite', '文件', ''], ['全部续写提示', 'pending-notes', '文件', ''],
     ['图片与引用 · 反向链接与标签', 'resources', '文件', ''], ['写作统计 · 每日目标', 'writing-stats', '创作', ''],
     ['AI 写作助手', 'assistant', '创作', ''], ['设置 AI 写作助手', 'assistant-settings', '创作', '']
   ] : []),
+  ['全部保存…', 'save-all', '文件', ''],
+  ['关闭全部', 'close-all', '文件', ''],
+  ['创建副本', 'duplicate', '文件', ''],
+  ['移动到…', 'move-to', '文件', ''],
+  ['文件信息…', 'file-info', '文件', ''],
+  ['在文件树中显示', 'reveal-in-tree', '文件', ''],
+  ['从磁盘重新加载', 'reload-from-disk', '文件', ''],
   ['使用说明', 'help', '帮助', '']
 ].map(([label, command, group, keys]) => ({ label, command, group, keys }));
 const commandIcons = {
@@ -1749,6 +1972,7 @@ function quickOpenResults(query = '') {
       : `<button class="quick-item" data-quick-path="${escapeHTML(file.path)}">${icon('file')}<strong>${escapeHTML(file.name)}</strong><span>${file.recent ? '最近打开 · ' : ''}${escapeHTML(file.path)}</span></button>`)
   ];
   node.innerHTML = rows.length ? rows.join('') : '<div class="empty-state"><p>没有匹配项</p><small>输入命令名或文件名；打开文件夹后可以搜索全部 Markdown 文档。</small></div>';
+  translateDom(node);
   quickItems().forEach((item, i) => {
     item.id = `quick-option-${i}`;
     item.setAttribute('role', 'option');
@@ -1787,6 +2011,57 @@ function renderTableDialog() {
     <div class="table-editor-scroll"><table class="table-editor"><thead><tr><th></th>${header}<th></th></tr><tr class="table-align-row"><th>对齐</th>${aligns}<th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="dialog-actions"><button data-table-op="cancel">取消</button><button class="primary" data-table-op="apply">应用更改</button></div>`);
 }
+// Typora's Paragraph → Table entries operate on the cell under the caret.
+// Returns the table, the caret's rendered row (0 = header) and column.
+function tableAtCaret() {
+  const ed = current()?.editor;
+  if (!ed) return null;
+  const text = ed.text();
+  const caret = ed.caretOffset();
+  const found = parseTables(text).find(table => table.start <= caret && caret <= table.end);
+  if (!found) return null;
+  const source = text.slice(found.start, found.end);
+  const rel = Math.min(Math.max(caret - found.start, 0), source.length);
+  const lineStart = source.lastIndexOf('\n', rel - 1) + 1;
+  const nextBreak = source.indexOf('\n', rel);
+  const lineEnd = nextBreak < 0 ? source.length : nextBreak;
+  const lineIndex = source.slice(0, lineStart).split('\n').length - 1;
+  const line = source.slice(lineStart, lineEnd);
+  const cells = tableCellRanges(line, { optionalOuterPipes: true });
+  const caretInLine = rel - lineStart;
+  let column = cells.findIndex(cell => caretInLine >= cell.from && caretInLine <= cell.to);
+  if (column < 0) column = Math.max(0, cells.length - 1);
+  const row = lineIndex <= 0 ? 0 : Math.max(1, lineIndex - 1);
+  return { table: found, text: source, prefix: containerPrefix(line), row, column };
+}
+async function runTableCommand(command) {
+  const ctx = tableAtCaret();
+  if (!ctx) { notify('请先把光标移到表格内。', true); return; }
+  const { table } = ctx;
+  const row = ctx.row, col = ctx.column;
+  const replace = next => current()?.editor.replaceRange(table.start, table.end, serializeTable(next, ctx.prefix));
+  switch (command) {
+    case 'table-row-above': replace(insertRow(table, Math.max(1, row))); break;
+    case 'table-row-below': replace(insertRow(table, Math.max(1, row) + 1)); break;
+    case 'table-row-delete':
+      if (row < 1) { notify('无法删除表头行。', true); return; }
+      replace(removeRow(table, row)); break;
+    case 'table-col-before': replace(insertColumn(table, col)); break;
+    case 'table-col-after': replace(insertColumn(table, col + 1)); break;
+    case 'table-col-delete':
+      if (table.aligns.length <= 1) { notify('表格至少需要保留一列。', true); return; }
+      replace(removeColumn(table, col)); break;
+    case 'table-row-up': replace(moveRow(table, row, row - 1)); break;
+    case 'table-row-down': replace(moveRow(table, row, row + 1)); break;
+    case 'table-col-left': replace(moveColumn(table, col, col - 1)); break;
+    case 'table-col-right': replace(moveColumn(table, col, col + 1)); break;
+    case 'table-copy': await api('writeClipboard', { text: serializeTable(table, ctx.prefix) }); notify('表格已复制为 Markdown'); break;
+    case 'table-prettify': replace(table); break;
+    case 'table-delete': current()?.editor.replaceRange(table.start, table.end, ''); break;
+    default: return;
+  }
+}
+
 const selectedSource = () => current()?.editor.selectedText() ?? '';
 function tableOperation(op, index) {
   if (op === 'cancel') { pendingTable = null; $('#dialog').close(); return; }
@@ -1805,21 +2080,37 @@ function tableOperation(op, index) {
   if (op === 'remove-column') pendingTable.table = removeColumn(pendingTable.table, index);
   renderTableDialog();
 }
+// A destination containing spaces or parentheses is wrapped in angle brackets
+// so CommonMark keeps it one destination.
+const imageDestination = ref => /[\s()<>]/.test(ref) && !ref.startsWith('<') ? `<${ref.replace(/>/g, '%3E')}>` : ref;
+const markdownImage = (alt, ref) => `![${alt}](${imageDestination(ref)})`;
 function insertImage(file, doc = current()) {
   if (doc) return documentOperation(doc, () => insertImageNow(file, doc));
+}
+async function insertLocalImagesNow(doc = current()) {
+  if (!doc) return;
+  try {
+    const result = await api('insertLocalImages', doc.id);
+    const refs = Array.isArray(result?.refs) ? result.refs : [];
+    if (result?.warnings?.length) notify(result.warnings.join('\n'), true);
+    if (refs.length) {
+      doc.editor.insert(refs.map(ref => markdownImage('图片', ref)).join('\n'));
+      await flush(doc);
+    }
+  } catch (error) { notify(error.message, true); }
 }
 async function insertImageNow(file, doc) {
   try {
     let payload;
     if (file) {
       if (file.size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。');
-      if (prefs.pasteWebP) file = await preparePastedImage(file);
+      if (prefs.pasteWebP) file = await preparePastedImage(file, prefs.imageQuality);
       const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
       payload = { data, extension: file.type.split('/')[1].replace('jpeg', 'jpg') };
     }
     const relative = await api('insertImage', doc.id, payload);
     if (relative) {
-      doc.editor.insert(`![图片](${relative})`);
+      doc.editor.insert(markdownImage('图片', relative));
       await flush(doc);
     }
   } catch (error) { notify(error.message, true); }
@@ -1827,11 +2118,12 @@ async function insertImageNow(file, doc) {
 const defaultPdfExport = () => ({ header: '', footer: '', pageNumbers: false, pageSize: 'css', landscape: false, margins: 'css' });
 const pdfExportConfig = () => ({ ...defaultPdfExport(), ...(prefs?.pdfExport || {}) });
 const pdfPresets = () => Array.isArray(prefs?.pdfPresets) ? prefs.pdfPresets : [];
+const exportProfiles = () => Array.isArray(prefs?.exportProfiles) ? prefs.exportProfiles : [];
 
 /** Read the PDF option fields, or fall back to the persisted last-used values. */
 function currentPdfExport() {
   const root = $('#pdf-export-options');
-  if (!root) return pdfExportConfig();
+  if (!root || !$('#dialog').open) return pdfExportConfig();
   return {
     header: $('#pdf-header')?.value || '',
     footer: $('#pdf-footer')?.value || '',
@@ -1853,7 +2145,7 @@ function pdfExportOptionsHTML(config = pdfExportConfig()) {
     <div class="pdf-grid">
       <label>页眉<input id="pdf-header" type="text" maxlength="500" value="${escapeHTML(config.header || '')}" placeholder="例如：\${pageNo} / \${pageCount}"></label>
       <label>页脚<input id="pdf-footer" type="text" maxlength="500" value="${escapeHTML(config.footer || '')}" placeholder="例如：第 \${pageNo} 页"></label>
-      <label>纸张<select id="pdf-page-size">${pageSizes.map(([value, label]) => `<option value="${value}" ${config.pageSize === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label>纸张尺寸<select id="pdf-page-size">${pageSizes.map(([value, label]) => `<option value="${value}" ${config.pageSize === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       <label>页边距<select id="pdf-margins">${margins.map(([value, label]) => `<option value="${value}" ${config.margins === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
     </div>
     <label class="checkbox-label"><span>显示页码（页脚没有页码占位符时自动追加 \${pageNo} / \${pageCount}）</span><input id="pdf-page-numbers" type="checkbox" ${config.pageNumbers ? 'checked' : ''}></label>
@@ -1864,7 +2156,10 @@ function pdfExportOptionsHTML(config = pdfExportConfig()) {
 
 function refreshPdfPresetSelect(selected = '') {
   const select = $('#pdf-preset-select');
-  if (select) select.innerHTML = pdfPresetSelectOptions(selected);
+  if (select) {
+    select.innerHTML = pdfPresetSelectOptions(selected);
+    translateDom(select);
+  }
 }
 
 /** Fill the PDF form from one saved preset; keeping the name lets «保存预设» replace it. */
@@ -1911,6 +2206,413 @@ async function deletePdfPreset() {
   } catch (error) { notify(error.message, true); }
 }
 
+const EXPORT_PROFILE_FORMATS = [
+  ['pdf', 'PDF'], ['html', 'HTML'], ['html-unstyled', 'HTML (无样式)'], ['png', '图片 PNG'],
+  ['docx', 'Word (.docx)'], ['odt', 'OpenOffice (.odt)'], ['epub', 'EPUB'], ['tex', 'LaTeX'],
+  ['rst', 'reStructuredText'], ['rtf', 'RTF'], ['mediawiki', 'MediaWiki'], ['textile', 'Textile'],
+  ['opml', 'OPML'], ['custom', '自定义命令']
+];
+const profileFormatLabel = value => EXPORT_PROFILE_FORMATS.find(([id]) => id === value)?.[1] || value;
+const newExportProfileId = () => `export-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+let editingExportProfileId = null;
+
+function exportProfileThemeOptions() {
+  return [
+    ['', '跟随当前主题'], ['light', '浅色'], ['dark', '深色'], ['sepia', '纸张'],
+    ...BUILTIN_THEMES,
+    ...customThemes.map(name => [`custom:${name}`, `自定义 · ${name.replace(/\.css$/i, '')}`])
+  ];
+}
+
+function readExportProfileForm() {
+  const form = $('#export-profile-form');
+  if (!form) return null;
+  const field = name => form.querySelector(`[name="${name}"]`);
+  const value = name => String(field(name)?.value || '');
+  return {
+    id: form.dataset.profileId || newExportProfileId(),
+    name: value('name').trim(),
+    format: field('format')?.value || 'pdf',
+    theme: field('theme')?.value || '',
+    pdf: {
+      header: field('pdfHeader')?.value || '',
+      footer: field('pdfFooter')?.value || '',
+      pageNumbers: !!field('pdfPageNumbers')?.checked,
+      pageSize: field('pdfPageSize')?.value || 'css',
+      landscape: !!field('pdfLandscape')?.checked,
+      margins: field('pdfMargins')?.value || 'css'
+    },
+    extraArgs: value('extraArgs'),
+    customCommand: value('customCommand').trim(),
+    appendHead: value('appendHead'),
+    appendBody: value('appendBody'),
+    afterExport: field('afterExport')?.value || 'inherit'
+  };
+}
+
+function renderExportProfilesDialog(selectedId = editingExportProfileId) {
+  const root = $('#export-profiles-dialog');
+  if (!root) return;
+  const profiles = exportProfiles();
+  if (selectedId && !profiles.some(profile => profile.id === selectedId)) selectedId = profiles[0]?.id || null;
+  if (!selectedId && profiles.length) selectedId = profiles[0].id;
+  editingExportProfileId = selectedId;
+  const profile = profiles.find(entry => entry.id === selectedId) || null;
+  const pageSizes = [['css', '跟随打印样式（A4）'], ['A0', 'A0'], ['A1', 'A1'], ['A2', 'A2'], ['A3', 'A3'], ['A4', 'A4'], ['A5', 'A5'], ['A6', 'A6'], ['Letter', 'Letter'], ['Legal', 'Legal'], ['Tabloid', 'Tabloid'], ['Ledger', 'Ledger']];
+  const margins = [['css', '与打印样式一致（20 / 18 mm）'], ['normal', '常规（1 in）'], ['narrow', '窄（0.5 in）'], ['wide', '宽（1.5 in）']];
+  const themeOptions = exportProfileThemeOptions();
+  if (profile?.theme && !themeOptions.some(([value]) => value === profile.theme)) {
+    themeOptions.push([profile.theme, profile.theme]);
+  }
+  const pdf = profile ? { ...defaultPdfExport(), ...(profile.pdf || {}) } : defaultPdfExport();
+  const list = profiles.length
+    ? profiles.map(entry => `<button type="button" role="option" aria-selected="${entry.id === selectedId}" class="export-profile-item${entry.id === selectedId ? ' selected' : ''}" data-profile-select="${escapeHTML(entry.id)}"><strong>${escapeHTML(entry.name)}</strong><span>${escapeHTML(profileFormatLabel(entry.format))}</span></button>`).join('')
+    : '<p class="dialog-description">还没有导出配置。点击“新建”创建。</p>';
+  const form = profile
+    ? `<form class="export-profile-form" id="export-profile-form" data-profile-id="${escapeHTML(profile.id)}">
+      <label>名称<input name="name" type="text" maxlength="40" value="${escapeHTML(profile.name || '')}" required></label>
+      <div class="export-profile-grid">
+        <label>目标格式<select name="format">${EXPORT_PROFILE_FORMATS.map(([value, label]) => `<option value="${value}" ${profile.format === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}</select></label>
+        <label>主题<select name="theme">${themeOptions.map(([value, label]) => `<option value="${escapeHTML(value)}" ${(profile.theme || '') === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}</select></label>
+      </div>
+      <fieldset class="export-profile-pdf"><legend>PDF 选项</legend>
+        <div class="export-profile-grid">
+          <label>页眉<input name="pdfHeader" type="text" maxlength="500" value="${escapeHTML(pdf.header || '')}" placeholder="例如：\${pageNo} / \${pageCount}"></label>
+          <label>页脚<input name="pdfFooter" type="text" maxlength="500" value="${escapeHTML(pdf.footer || '')}" placeholder="例如：第 \${pageNo} 页"></label>
+          <label>纸张尺寸<select name="pdfPageSize">${pageSizes.map(([value, label]) => `<option value="${value}" ${pdf.pageSize === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}</select></label>
+          <label>页边距<select name="pdfMargins">${margins.map(([value, label]) => `<option value="${value}" ${pdf.margins === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}</select></label>
+        </div>
+        <div class="export-profile-checks">
+          <label class="checkbox-label"><span>显示页码</span><input name="pdfPageNumbers" type="checkbox" ${pdf.pageNumbers ? 'checked' : ''}></label>
+          <label class="checkbox-label"><span>横向纸张</span><input name="pdfLandscape" type="checkbox" ${pdf.landscape ? 'checked' : ''}></label>
+        </div>
+      </fieldset>
+      <label>HTML 头部追加<textarea name="appendHead" rows="2" placeholder="在 <head /> 中添加">${escapeHTML(profile.appendHead || '')}</textarea></label>
+      <label>HTML 尾部追加<textarea name="appendBody" rows="2" placeholder="在 <body /> 中添加">${escapeHTML(profile.appendBody || '')}</textarea></label>
+      <label>Pandoc 额外参数<textarea name="extraArgs" rows="2" placeholder="自定义参数，例如 --metadata title=&quot;报告&quot;">${escapeHTML(profile.extraArgs || '')}</textarea></label>
+      <label>自定义命令<textarea name="customCommand" rows="2" placeholder="\${currentPath} / \${outputPath} / \${title}">${escapeHTML(profile.customCommand || '')}</textarea></label>
+      <label>导出后动作<select name="afterExport">
+        ${[['inherit', '沿用全局设置'], ['none', '不执行操作'], ['reveal', '打开导出文件所在目录'], ['open', '打开导出文件']].map(([value, label]) => `<option value="${value}" ${(profile.afterExport || 'inherit') === value ? 'selected' : ''}>${escapeHTML(label)}</option>`).join('')}
+      </select></label>
+      <div class="dialog-actions"><button type="button" data-profile-action="save">保存配置</button><button type="button" class="primary" data-profile-action="export">使用此配置导出</button></div>
+    </form>`
+    : '<div class="empty-state"><p>还没有导出配置</p><small>点击左侧“新建”添加一个导出配置。</small></div>';
+  root.innerHTML = `<div class="export-profiles-layout">
+    <aside class="export-profiles-side">
+      <div class="export-profiles-actions"><button type="button" data-profile-action="new">新建</button><button type="button" data-profile-action="duplicate" ${profile ? '' : 'disabled'}>复制</button><button type="button" data-profile-action="delete" ${profile ? '' : 'disabled'}>删除</button></div>
+      <div class="export-profile-list" role="listbox" aria-label="导出配置">${list}</div>
+    </aside>
+    <div class="export-profiles-main">${form}</div>
+  </div>`;
+  translateDom(root);
+}
+
+let exportProfileActionQueue = Promise.resolve();
+function queueExportProfileAction(action) {
+  const run = exportProfileActionQueue.catch(() => {}).then(action);
+  exportProfileActionQueue = run.catch(() => {});
+  return run;
+}
+
+async function persistExportProfiles(next, selectedId) {
+  const saved = await api('settings', { exportProfiles: next });
+  syncPdfSettings(prefs, saved);
+  editingExportProfileId = selectedId;
+  return saved;
+}
+
+/** Update one profile's list entry in place without rebuilding the form DOM. */
+function syncExportProfileListEntry(profile) {
+  const root = $('#export-profiles-dialog');
+  if (!root) return;
+  const list = root.querySelector('.export-profile-list');
+  if (!list) return;
+  list.querySelector('.dialog-description')?.remove();
+  let item = list.querySelector(`[data-profile-select="${CSS.escape(profile.id)}"]`);
+  if (!item) {
+    item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'export-profile-item';
+    item.setAttribute('role', 'option');
+    item.dataset.profileSelect = profile.id;
+    item.innerHTML = '<strong></strong><span></span>';
+    list.append(item);
+  }
+  item.classList.add('selected');
+  item.setAttribute('aria-selected', 'true');
+  item.querySelector('strong').textContent = localizeText(profile.name);
+  item.querySelector('span').textContent = localizeText(profileFormatLabel(profile.format));
+  for (const other of list.querySelectorAll('.export-profile-item')) {
+    if (other === item) continue;
+    other.classList.remove('selected');
+    other.setAttribute('aria-selected', 'false');
+  }
+}
+
+function syncExportProfileForm(profile, submittedName = null) {
+  const form = $('#export-profile-form');
+  if (!form) return;
+  form.dataset.profileId = profile.id;
+  const nameInput = form.querySelector('[name="name"]');
+  if (nameInput) {
+    const value = nameInput.value.trim();
+    // Only adopt a normalized name while the field still holds what was
+    // submitted; typing during the save round-trip must never be clobbered.
+    if (submittedName !== null) {
+      if (value === String(submittedName).trim() && value !== profile.name) nameInput.value = profile.name;
+    } else if (value !== profile.name) nameInput.value = profile.name;
+  }
+}
+
+async function openExportProfilesNow(selectedId = null) {
+  customThemes = await api('listThemes').catch(() => customThemes);
+  const latest = await api('settings').catch(() => null);
+  if (latest) syncPdfSettings(prefs, latest);
+  const profiles = exportProfiles();
+  editingExportProfileId = selectedId && profiles.some(profile => profile.id === selectedId)
+    ? selectedId : (profiles[0]?.id || null);
+  showDialog('导出设置', '<div id="export-profiles-dialog" class="export-profiles-dialog"></div>');
+  renderExportProfilesDialog(editingExportProfileId);
+}
+
+async function createNewExportProfile() {
+  const profiles = exportProfiles();
+  const names = new Set(profiles.map(profile => profile.name.toLowerCase()));
+  const stem = activeUiLanguage() === 'en' ? 'Export Profile' : '导出配置';
+  let index = 1;
+  while (names.has(`${stem} ${index}`.toLowerCase())) index++;
+  const name = `${stem} ${index}`;
+  const profile = {
+    id: newExportProfileId(), name, format: 'pdf', theme: '',
+    pdf: defaultPdfExport(), extraArgs: '', customCommand: '',
+    appendHead: '', appendBody: '', afterExport: 'inherit'
+  };
+  try {
+    await persistExportProfiles([...profiles, profile], profile.id);
+    renderExportProfilesDialog(profile.id);
+    notify(`已新建导出配置：${name}`);
+  } catch (error) { notify(error.message, true); }
+}
+
+async function duplicateExportProfile() {
+  const current = readExportProfileForm();
+  if (!current?.name) { notify('请先选择一个导出配置。', true); return; }
+  const profiles = exportProfiles();
+  const names = new Set(profiles.map(profile => profile.name.toLowerCase()));
+  const base = `${current.name}${activeUiLanguage() === 'en' ? ' Copy' : ' 副本'}`.slice(0, 40);
+  let name = base;
+  let suffix = 2;
+  while (names.has(name.toLowerCase())) name = `${base.slice(0, 36 - String(suffix).length)} ${suffix++}`.slice(0, 40);
+  const copy = {
+    ...current,
+    id: newExportProfileId(),
+    name,
+    pdf: { ...defaultPdfExport(), ...(current.pdf || {}) }
+  };
+  try {
+    await persistExportProfiles([...profiles, copy], copy.id);
+    renderExportProfilesDialog(copy.id);
+    notify(`已复制导出配置：${name}`);
+  } catch (error) { notify(error.message, true); }
+}
+
+async function deleteExportProfile() {
+  const current = readExportProfileForm();
+  const id = current?.id || editingExportProfileId;
+  if (!id) { notify('请先选择一个导出配置。', true); return; }
+  const profiles = exportProfiles();
+  const target = profiles.find(profile => profile.id === id);
+  if (!target) return;
+  const next = profiles.filter(profile => profile.id !== id);
+  try {
+    await persistExportProfiles(next, next[0]?.id || null);
+    renderExportProfilesDialog(next[0]?.id || null);
+    notify(`已删除导出配置：${target.name}`);
+  } catch (error) { notify(error.message, true); }
+}
+
+async function saveExportProfileFromForm({ silent = false } = {}) {
+  const current = readExportProfileForm();
+  if (!current) return null;
+  if (!current.name) { notify('导出配置名称不能为空。', true); return null; }
+  const profiles = exportProfiles();
+  const index = profiles.findIndex(profile => profile.id === current.id);
+  const next = profiles.slice();
+  if (index >= 0) next[index] = current;
+  else next.push(current);
+  try {
+    const saved = await persistExportProfiles(next, current.id);
+    const stored = (Array.isArray(saved?.exportProfiles) ? saved.exportProfiles : exportProfiles())
+      .find(profile => profile.id === current.id);
+    if (stored) {
+      syncExportProfileListEntry(stored);
+      syncExportProfileForm(stored, current.name);
+    }
+    if (!silent) notify(`已保存导出配置：${stored?.name || current.name}`);
+    return stored || null;
+  } catch (error) {
+    notify(error.message, true);
+    return null;
+  }
+}
+
+async function exportWithProfileForm() {
+  const profile = await saveExportProfileFromForm({ silent: true });
+  if (!profile) return;
+  const format = profile.format || 'pdf';
+  if ($('#dialog').open) $('#dialog').close();
+  await exportDocument(format, { profile });
+}
+
+const resolveExportThemeId = value => {
+  const configured = typeof value === 'string' && value.trim() ? value.trim() : prefs?.theme;
+  if (configured === 'system') return activeThemeId();
+  if (THEME_IDS.has(configured) || String(configured).startsWith('custom:')) return configured;
+  return activeThemeId();
+};
+
+/**
+ * Render one export with a profile theme without changing the user's live
+ * preference: the linked theme style sheet and data-theme are swapped only for
+ * the duration of building the self-contained HTML, then restored.
+ */
+async function withExportTheme(themeValue, task) {
+  const explicit = typeof themeValue === 'string' && themeValue.trim();
+  if (!explicit) return task();
+  const targetTheme = resolveExportThemeId(explicit);
+  if (targetTheme === activeThemeId()) return task();
+  let linkedCss = null;
+  if (isLinkedTheme(targetTheme)) {
+    try { linkedCss = await api('readTheme', targetTheme); } catch { return task(); }
+  }
+  const existing = document.getElementById('custom-theme');
+  const previousCss = existing ? existing.textContent : null;
+  const previousConnected = !!existing;
+  const root = document.documentElement;
+  const previousTheme = root.dataset.theme;
+  const previousCustom = root.hasAttribute('data-custom-theme');
+  try {
+    if (linkedCss !== null) {
+      const node = existing || Object.assign(document.createElement('style'), { id: 'custom-theme' });
+      node.textContent = linkedCss;
+      if (!node.isConnected) document.head.append(node);
+    } else if (existing) existing.remove();
+    root.dataset.theme = isLinkedTheme(targetTheme) ? (isDarkThemeId(targetTheme) ? 'dark' : 'light') : (isDarkThemeId(targetTheme) ? 'dark' : targetTheme);
+    root.toggleAttribute('data-custom-theme', isLinkedTheme(targetTheme));
+    return await task();
+  } finally {
+    const node = document.getElementById('custom-theme');
+    if (previousConnected) {
+      if (node) node.textContent = previousCss ?? '';
+      else {
+        const restored = Object.assign(document.createElement('style'), { id: 'custom-theme' });
+        restored.textContent = previousCss ?? '';
+        document.head.append(restored);
+      }
+    } else if (node) node.remove();
+    if (previousTheme === undefined) delete root.dataset.theme;
+    else root.dataset.theme = previousTheme;
+    root.toggleAttribute('data-custom-theme', previousCustom);
+  }
+}
+
+let shortcutDefinitions = null;
+
+function shortcutsDialogHTML() {
+  const defs = shortcutDefinitions || [];
+  const overrides = prefs?.customShortcuts && typeof prefs.customShortcuts === 'object' ? prefs.customShortcuts : {};
+  const rows = defs.map(def => {
+    const overridden = Object.prototype.hasOwnProperty.call(overrides, def.id);
+    const current = overridden ? overrides[def.id] : (def.default || '');
+    const unbound = overridden && overrides[def.id] === '';
+    return `<div class="shortcut-row" data-shortcut-row="${escapeHTML(def.id)}">
+      <span class="shortcut-label">${escapeHTML(def.label)}<small>${escapeHTML(def.group || '')}</small></span>
+      <code class="shortcut-default" title="默认快捷键">${escapeHTML(def.default || '未设置')}</code>
+      <input type="text" data-shortcut-input="${escapeHTML(def.id)}" data-default="${escapeHTML(def.default || '')}" value="${escapeHTML(current)}" placeholder="${escapeHTML(def.default || '输入快捷键')}" aria-label="${escapeHTML(def.label)} 快捷键" data-unbound="${unbound}">
+      <button type="button" data-shortcut-reset="${escapeHTML(def.id)}">重置</button>
+    </div>`;
+  }).join('');
+  return `<div id="shortcuts-dialog" class="shortcuts-dialog">
+    <p class="dialog-description">可直接输入 Electron 快捷键（如 CmdOrCtrl+Shift+B），或在输入框内按下组合键捕获；清空并保存可解除绑定。</p>
+    <p id="shortcuts-conflicts" class="shortcut-conflicts" role="alert" hidden></p>
+    <div class="shortcut-list">${rows}</div>
+    <div class="dialog-actions"><button type="button" data-shortcut-action="reset-all">恢复全部默认</button><button type="button" class="primary" data-shortcut-action="save">保存快捷键</button></div>
+  </div>`;
+}
+
+async function openShortcutsNow() {
+  const latest = await api('settings').catch(() => null);
+  if (latest) syncPdfSettings(prefs, latest);
+  if (!Array.isArray(shortcutDefinitions)) shortcutDefinitions = await api('shortcutDefinitions').catch(() => []);
+  showDialog('自定义快捷键', shortcutsDialogHTML());
+}
+
+function collectShortcutOverrides() {
+  const map = {};
+  for (const input of document.querySelectorAll('#shortcuts-dialog [data-shortcut-input]')) {
+    const id = input.dataset.shortcutInput;
+    const base = input.dataset.default || '';
+    const value = input.value.trim();
+    if (value === base) continue;
+    map[id] = value;
+  }
+  return map;
+}
+
+async function saveShortcutOverrides() {
+  const map = collectShortcutOverrides();
+  const status = $('#shortcuts-conflicts');
+  try {
+    const saved = await api('settings', { customShortcuts: map });
+    prefs = { ...prefs, customShortcuts: saved?.customShortcuts && typeof saved.customShortcuts === 'object' ? saved.customShortcuts : map };
+    if (status) { status.hidden = true; status.textContent = ''; }
+    if ($('#dialog').open) $('#dialog').close();
+    notify('快捷键已保存。');
+  } catch (error) {
+    if (status) { status.hidden = false; status.textContent = error.message; }
+    notify(error.message, true);
+  }
+}
+
+async function resetShortcutOverride(id) {
+  const map = collectShortcutOverrides();
+  delete map[id];
+  try {
+    const saved = await api('settings', { customShortcuts: map });
+    prefs = { ...prefs, customShortcuts: saved?.customShortcuts && typeof saved.customShortcuts === 'object' ? saved.customShortcuts : map };
+    const input = document.querySelector(`#shortcuts-dialog [data-shortcut-input="${CSS.escape(id)}"]`);
+    if (input) {
+      input.value = input.dataset.default || '';
+      input.dataset.unbound = 'false';
+      const status = $('#shortcuts-conflicts');
+      if (status) { status.hidden = true; status.textContent = ''; }
+    }
+    notify('已重置该快捷键。');
+  } catch (error) {
+    const status = $('#shortcuts-conflicts');
+    if (status) { status.hidden = false; status.textContent = error.message; }
+    notify(error.message, true);
+  }
+}
+
+async function resetAllShortcutOverrides() {
+  try {
+    const saved = await api('settings', { customShortcuts: {} });
+    prefs = { ...prefs, customShortcuts: saved?.customShortcuts && typeof saved.customShortcuts === 'object' ? saved.customShortcuts : {} };
+    for (const input of document.querySelectorAll('#shortcuts-dialog [data-shortcut-input]')) {
+      input.value = input.dataset.default || '';
+      input.dataset.unbound = 'false';
+    }
+    const status = $('#shortcuts-conflicts');
+    if (status) { status.hidden = true; status.textContent = ''; }
+    notify('已恢复全部默认快捷键。');
+  } catch (error) {
+    const status = $('#shortcuts-conflicts');
+    if (status) { status.hidden = false; status.textContent = error.message; }
+    notify(error.message, true);
+  }
+}
+
 function exportCSS() {
   const chromeRule = /\.(?:code-copy|table-column-resizer)\b/;
   return [...document.styleSheets].flatMap(sheet => { try { return [...sheet.cssRules].filter(rule => !chromeRule.test(rule.selectorText || '')).map(rule => rule.cssText); } catch { return []; } }).join('\n');
@@ -1936,15 +2638,36 @@ function pngRequest(name, target, css = exportCSS()) {
   };
 }
 
-async function exportDocument(format) {
+async function exportDocument(format, options = {}) {
   const doc = current(); if (!doc) return;
   doc.editor.commitActiveCell();
   const source = doc.content, name = displayName(doc);
-  const pdfConfig = format === 'pdf' ? currentPdfExport() : null;
+  let profile = null;
+  if (options.profile && typeof options.profile === 'object') profile = options.profile;
+  else if (options.profileId) {
+    profile = exportProfiles().find(entry => entry.id === options.profileId) || null;
+    if (!profile) {
+      const latest = await api('settings').catch(() => null);
+      if (latest) syncPdfSettings(prefs, latest);
+      profile = exportProfiles().find(entry => entry.id === options.profileId) || null;
+    }
+  }
+  const pdfConfig = format === 'pdf'
+    ? (profile ? { ...defaultPdfExport(), ...(profile.pdf || {}) } : currentPdfExport())
+    : null;
   await flush(doc);
   if (format === 'zip') {
-    const result = await api('exportDocument', doc.id, format);
+    const result = await api('exportDocument', doc.id, format, { previous: !!options.previous, overwrite: !!options.overwrite });
     if (result) notify(`已导出：${result}`, false, result);
+    return;
+  }
+  if (format === 'custom') {
+    const payload = { previous: !!options.previous, overwrite: !!options.overwrite };
+    if (profile) { payload.profileId = profile.id; payload.profile = profile; }
+    else if (options.profileId) payload.profileId = options.profileId;
+    const result = await api('exportDocument', doc.id, format, payload);
+    const exportedPath = typeof result === 'string' ? result : result?.path;
+    if (exportedPath) notify(`已导出：${exportedPath}`, false, exportedPath);
     return;
   }
   // `chrome: false` drops the editor-only affordances (code copy buttons,
@@ -1953,51 +2676,646 @@ async function exportDocument(format) {
   // Every language the document fences must be registered before the export is
   // serialised, otherwise a lazily loaded language would export unstyled.
   await ensureRenderers(source);
-  const target = $('#print-document'); target.innerHTML = renderMarkdown(source, doc.id, { chrome: false, mathNumbering: !!prefs.mathNumbering });
-  await renderDiagrams(target);
-  await document.fonts.ready;
-  await Promise.all([...target.querySelectorAll('img')].map(img => { img.loading = 'eager'; return img.decode().catch(() => {}); }));
+  const target = $('#print-document');
+  let request = {};
+  await withExportTheme(profile?.theme, async () => {
+    target.innerHTML = renderMarkdown(source, doc.id, { chrome: false, mathNumbering: !!prefs.mathNumbering });
+    await renderDiagrams(target);
+    await document.fonts.ready;
+    await Promise.all([...target.querySelectorAll('img')].map(img => { img.loading = 'eager'; return img.decode().catch(() => {}); }));
 
-  let request;
-  if (format === 'html' || format === 'png') {
-    // Editor-only affordances have no meaning in a shared file: drop the copy
-    // button and column-resize rules from the inlined stylesheet, so an export
-    // carries neither the button nor a trace of it.
-    const css = exportCSS();
-    if (format === 'html') request = { html: styledHTML(name, target.innerHTML, css) };
-    else request = pngRequest(name, target, css);
-  } else if (format === 'html-unstyled') {
-    request = { html: unstyledHTML(name, target) };
-  } else if (format === 'pdf') {
-    const css = exportCSS();
-    request = {
-      pdf: pdfConfig,
-      html: printHTML(name, target.innerHTML, css, {
-        theme: document.documentElement.dataset.theme || 'light',
-        ui: document.documentElement.dataset.ui || 'typora',
-        headingNumbering: !!prefs.headingNumbering
-      })
-    };
-  }
+    let built = {};
+    if (format === 'html' || format === 'png') {
+      // Editor-only affordances have no meaning in a shared file: drop the copy
+      // button and column-resize rules from the inlined stylesheet, so an export
+      // carries neither the button nor a trace of it.
+      const css = exportCSS();
+      if (format === 'html') {
+        const theme = document.documentElement.dataset.theme || 'light';
+        built = { html: styledHTML(name, target.innerHTML, css, profile ? { theme } : {}) };
+      } else built = pngRequest(name, target, css);
+    } else if (format === 'html-unstyled') {
+      built = { html: unstyledHTML(name, target) };
+    } else if (format === 'pdf') {
+      const css = exportCSS();
+      built = {
+        pdf: pdfConfig,
+        html: printHTML(name, target.innerHTML, css, {
+          theme: document.documentElement.dataset.theme || 'light',
+          ui: document.documentElement.dataset.ui || 'typora',
+          headingNumbering: !!prefs.headingNumbering
+        })
+      };
+    }
+    request = built;
+  });
 
+  if (options.previous) request.previous = true;
+  if (options.overwrite) request.overwrite = true;
+  if (profile) { request.profileId = profile.id; request.profile = profile; }
+  else if (options.profileId) request.profileId = options.profileId;
   const result = await api('exportDocument', doc.id, format, request);
-  if (result) {
+  const exportedPath = typeof result === 'string' ? result : result?.path;
+  if (exportedPath) {
     // Remembering the last successful configuration makes the next export
     // repeatable, but only after the save succeeded: cancelling the dialog must
     // not change a preset or another document's defaults.
-    if (format === 'pdf') {
+    if (format === 'pdf' && !profile) {
       try { const saved = await api('settings', { pdfExport: pdfConfig }); syncPdfSettings(prefs, saved); } catch { /* the file is already saved */ }
     }
-    notify(`已导出：${result}`, false, result);
+    notify(`已导出：${exportedPath}`, false, exportedPath);
   }
+}
+async function exportWithPrevious(overwrite) {
+  const last = await api('lastExport');
+  if (!last?.format) { notify('还没有可重复的导出。请先导出一次。', true); return; }
+  const latest = await api('settings').catch(() => null);
+  if (latest) syncPdfSettings(prefs, latest);
+  await exportDocument(last.format, { previous: true, overwrite: !!overwrite, profileId: last.profileId || undefined });
+}
+async function printDocumentNow() {
+  const doc = current(); if (!doc) return;
+  doc.editor.commitActiveCell();
+  const source = doc.content;
+  await flush(doc);
+  await ensureRenderers(source);
+  const target = $('#print-document');
+  target.innerHTML = renderMarkdown(source, doc.id, { chrome: false, mathNumbering: !!prefs.mathNumbering });
+  await renderDiagrams(target);
+  await document.fonts.ready;
+  window.print();
+}
+// ── Image tools (Format → 图像) ───────────────────────────────────────────
+const imageMarkdownPattern = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
+const imageHtmlPattern = /<img\b[^>]*>/gi;
+const attrValue = (tag, name) => new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`, 'i').exec(tag)?.slice(1).find(Boolean) || '';
+function imageMatchesIn(text) {
+  const matches = [];
+  for (const match of text.matchAll(imageMarkdownPattern)) {
+    matches.push({ kind: 'markdown', start: match.index, end: match.index + match[0].length, src: match[2], alt: match[1] });
+  }
+  for (const match of text.matchAll(imageHtmlPattern)) {
+    const src = attrValue(match[0], 'src');
+    if (src) matches.push({ kind: 'html', start: match.index, end: match.index + match[0].length, src, alt: attrValue(match[0], 'alt') });
+  }
+  return matches.sort((a, b) => a.start - b.start);
+}
+function imageAtCaret() {
+  const ed = current()?.editor;
+  if (!ed) return null;
+  const text = ed.text(); const caret = ed.caretOffset();
+  const matches = imageMatchesIn(text);
+  return matches.find(match => caret >= match.start && caret <= match.end) || null;
+}
+function imageTarget(useContextMenu = false) {
+  if (useContextMenu && imageContext && imageContext.id === activeId) return { src: imageContext.src, alt: imageContext.alt, imageRoot: imageContext.imageRoot, fromContext: true };
+  const match = imageAtCaret();
+  if (match) return { ...match, imageRoot: null };
+  if (imageContext && imageContext.id === activeId) return { src: imageContext.src, alt: imageContext.alt, imageRoot: imageContext.imageRoot, fromContext: true };
+  return null;
+}
+function rewriteImageReferences(entries) {
+  const ed = current()?.editor;
+  if (!ed) return 0;
+  const text = ed.text();
+  let next = text;
+  for (const [oldRef, newRef] of entries) {
+    if (!oldRef || oldRef === newRef) continue;
+    const oldDest = imageDestination(oldRef);
+    next = next.split(`](${oldRef})`).join(`](${newRef})`)
+      .split(`](${oldDest})`).join(`](${imageDestination(newRef)})`)
+      .split(`src="${oldRef}"`).join(`src="${newRef}"`)
+      .split(`src='${oldRef}'`).join(`src='${newRef}'`);
+  }
+  if (next === text) return 0;
+  ed.applyChange({ from: 0, to: text.length, insert: next });
+  return 1;
+}
+function switchImageSyntax(target = imageTarget()) {
+  const ed = current()?.editor;
+  if (!ed || !target) { notify('请先把光标放在图片上。', true); return; }
+  const text = ed.text();
+  const matches = imageMatchesIn(text);
+  let match = matches.find(entry => entry.src === target.src && entry.alt === (target.alt || ''));
+  if (!match && target.start !== undefined) match = matches.find(entry => entry.start === target.start && entry.end === target.end);
+  if (!match) { notify('未在源码中找到这张图片。', true); return; }
+  if (match.kind === 'markdown') {
+    const html = `<img src="${match.src.replace(/"/g, '&quot;')}" alt="${(match.alt || '').replace(/"/g, '&quot;')}" />`;
+    ed.applyChange({ from: match.start, to: match.end, insert: html });
+  } else {
+    ed.applyChange({ from: match.start, to: match.end, insert: markdownImage(match.alt || '', match.src) });
+  }
+}
+function localImageReferences() {
+  const text = current()?.editor.text() || '';
+  return [...new Set(imageMatchesIn(text).map(match => match.src))].filter(ref => ref && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref));
+}
+async function uploadImageRefs(refs, doc = current()) {
+  if (!doc) return;
+  const list = [...new Set(refs.filter(ref => typeof ref === 'string' && ref && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)))];
+  if (!list.length) { notify('文档未包含本地图片。', true); return; }
+  try {
+    const result = await api('uploadImages', doc.id, list);
+    const entries = Object.entries(result?.map || {});
+    if (entries.length) {
+      rewriteImageReferences(entries);
+      notify(`已上传 ${entries.length} 张图片`);
+      await flush(doc);
+    }
+    if (result?.failures?.length) notify(result.failures.map(item => item.message).join('\n'), true);
+  } catch (error) { notify(error.message, true); }
+}
+async function runImageBulk(mode) {
+  const doc = current();
+  if (!doc) return;
+  const refs = localImageReferences();
+  if (!refs.length) { notify('文档未包含本地图片。', true); return; }
+  try {
+    const result = await api('imageBulk', doc.id, mode, refs);
+    if (!result) return;
+    const entries = Object.entries(result.map || {}).filter(([oldRef, newRef]) => oldRef !== newRef);
+    rewriteImageReferences(entries);
+    notify(`${mode === 'move' ? '移动' : '复制'}了 ${entries.length} 张图片`);
+    if (result.skipped?.length) notify(`有 ${result.skipped.length} 张图片无法处理`, true);
+  } catch (error) { notify(error.message, true); }
+}
+// Editor → Default Copy Behavior: when "Copy Markdown source" is off, a
+// copied selection inside the editor is converted to the rendered plain text.
+document.addEventListener('copy', event => {
+  if (prefs?.copyMarkdownByDefault !== false) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return;
+  const node = selection.anchorNode?.nodeType === 3 ? selection.anchorNode.parentElement : selection.anchorNode;
+  if (!node?.closest?.('.cm-content')) return;
+  const doc = current();
+  const source = doc?.editor.selectedText();
+  if (!source) return;
+  const container = document.createElement('div');
+  container.innerHTML = renderMarkdown(source, doc.id, { chrome: false, mathNumbering: !!prefs.mathNumbering });
+  const plain = (container.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+  event.preventDefault();
+  event.clipboardData?.setData('text/plain', plain);
+});
+document.addEventListener('keydown', event => {
+  if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || String(event.key).toLowerCase() !== 'c') return;
+  if (!prefs?.copyWholeLine) return;
+  const doc = current(); const ed = doc?.editor;
+  if (!ed || !ed.view.hasFocus || !ed.view.state.selection.main.empty) return;
+  const ctx = lineContext();
+  if (!ctx) return;
+  event.preventDefault();
+  api('writeClipboard', { text: `${ctx.line}\n` }).catch(error => notify(error.message, true));
+});
+function lineContext() {
+  const ed = current()?.editor;
+  if (!ed) return null;
+  const text = ed.text();
+  const caret = ed.caretOffset();
+  const from = text.lastIndexOf('\n', caret - 1) + 1;
+  const next = text.indexOf('\n', caret);
+  const to = next < 0 ? text.length : next;
+  return { ed, text, caret, from, to, line: text.slice(from, to), rel: caret - from };
+}
+function blockRange() {
+  const ed = current()?.editor;
+  if (!ed) return null;
+  const text = ed.text();
+  const caret = ed.caretOffset();
+  let start = text.lastIndexOf('\n\n', caret);
+  start = start < 0 ? 0 : start + 2;
+  while (start < caret && text[start] === '\n') start++;
+  let end = text.indexOf('\n\n', caret);
+  if (end < 0) end = text.length;
+  return { start, end };
+}
+function currentLinkTarget() {
+  const ctx = lineContext();
+  if (!ctx) return '';
+  for (const match of ctx.line.matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    if (ctx.rel >= match.index && ctx.rel <= match.index + match[0].length) return match[1];
+  }
+  const auto = ctx.line.match(/<(?:https?:|mailto:)[^>]+>/);
+  return auto ? auto[0].slice(1, -1) : '';
+}
+function toggleTaskFlag(mode) {
+  const ctx = lineContext();
+  if (!ctx) return;
+  const match = /^(\s*(?:>\s*)?)([-*+]\s+\[)([ xX])(\]\s*)/.exec(ctx.line);
+  if (!match) { ctx.ed.insert('- [ ] '); return; }
+  const next = mode === 'complete' ? 'x' : mode === 'incomplete' ? ' ' : match[3] === ' ' ? 'x' : ' ';
+  const at = ctx.from + match[1].length + match[2].length;
+  ctx.ed.replaceRange(at, at + 1, next);
+}
+function applyAlertBlock(kind) {
+  const ctx = lineContext();
+  if (!ctx) return;
+  const selected = ctx.ed.selectedText();
+  const raw = selected && !selected.includes('\n\n') ? selected : ctx.line;
+  const body = raw.split('\n').map(line => line.startsWith('>') ? line : `> ${line}`).join('\n');
+  const block = `> [!${kind.toUpperCase()}]\n${body}`;
+  if (selected && !selected.includes('\n\n')) ctx.ed.replaceRange(ctx.from, ctx.to, block);
+  else ctx.ed.replaceRange(ctx.from, ctx.to, block);
+  ctx.ed.insert('\n');
+}
+function moveCurrentLine(direction) {
+  const ctx = lineContext();
+  if (!ctx) return;
+  const lines = ctx.text.split('\n');
+  const index = ctx.text.slice(0, ctx.from).split('\n').length - 1;
+  const target = index + direction;
+  if (target < 0 || target >= lines.length) return;
+  [lines[index], lines[target]] = [lines[target], lines[index]];
+  const start = lines.slice(0, Math.min(index, target)).reduce((sum, line) => sum + line.length + 1, 0);
+  const end = lines.slice(0, Math.max(index, target) + 1).reduce((sum, line) => sum + line.length + 1, 0) - 1;
+  ctx.ed.replaceRange(start, end, lines.slice(Math.min(index, target), Math.max(index, target) + 1).join('\n'));
+}
+function codeBlockAtCaret() {
+  const ed = current()?.editor;
+  if (!ed) return null;
+  const text = ed.text();
+  const caret = ed.caretOffset();
+  const fences = [...text.matchAll(/^([ \t>]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)^\1?\2[ \t]*$/gm)];
+  for (const match of fences) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (caret < start || caret > end) continue;
+    const bodyStart = start + match[0].indexOf('\n') + 1;
+    const closingStart = start + match[0].lastIndexOf('\n') + 1;
+    const rawBody = text.slice(bodyStart, closingStart);
+    return {
+      start, end, bodyStart, bodyEnd: closingStart,
+      rawBody,
+      body: rawBody.replace(/\n$/, ''),
+      language: match[3].trim().split(/\s+/)[0] || ''
+    };
+  }
+  return null;
+}
+async function askOnlineImage() {
+  return new Promise(resolve => {
+    showDialog('插入网络图片', `<form class="setup-form" id="image-online-form">
+      <label>图片地址<input id="image-online-url" type="url" placeholder="https://example.com/image.png" required></label>
+      <label>替代文字（可选）<input id="image-online-alt" type="text" placeholder="图片说明"></label>
+      <div class="dialog-actions"><button type="button" data-dismiss>取消</button><button class="primary" type="submit">插入</button></div>
+    </form>`);
+    const form = $('#image-online-form');
+    const input = $('#image-online-url');
+    input.focus();
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      if ($('#dialog').open) $('#dialog').close();
+      resolve(value);
+    };
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const url = input.value.trim();
+      if (!/^https?:\/\//i.test(url)) { notify('请输入 http(s) 图片地址。', true); input.focus(); return; }
+      finish({ url, alt: $('#image-online-alt').value.trim() });
+    });
+    $('#dialog').addEventListener('close', () => finish(null), { once: true });
+  });
+}
+async function insertOnlineImageNow() {
+  const doc = current();
+  if (!doc) return;
+  const picked = await askOnlineImage();
+  if (!picked) return;
+  try {
+    const reference = await api('insertImage', doc.id, { url: picked.url, alt: picked.alt || '图片' });
+    if (reference) {
+      doc.editor.insert(markdownImage(picked.alt || '图片', reference));
+      await flush(doc);
+      notify('已插入网络图片');
+    }
+  } catch (error) { notify(error.message, true); }
+}
+async function performImageZoom(target, percent) {
+  if (percent === 'custom') {
+    const value = await askEntryName('自定义缩放', '100', '请输入缩放百分比（例如 50 或 150%）。', '缩放比例');
+    if (value === null || value === undefined) return;
+    percent = Number(String(value).replace(/%/g, '').trim());
+    if (!Number.isFinite(percent) || percent <= 0) { notify('请输入有效的缩放百分比。', true); return; }
+  }
+  const ed = current()?.editor;
+  if (!ed) return;
+  const image = target || imageTarget();
+  if (!image) { notify('请先把光标放在图片上。', true); return; }
+  const result = zoomImageInText(ed.text(), image, percent);
+  if (!result) { notify('未在源码中找到这张图片。', true); return; }
+  ed.view.dispatch({ changes: { from: result.from, to: result.to, insert: result.insert }, selection: { anchor: result.from + result.insert.length }, scrollIntoView: true });
+  ed.view.focus();
+  notify(`图片缩放已设为 ${Math.round(Number(percent))}%`);
+}
+async function pasteMatchStyle() {
+  const ed = current()?.editor;
+  if (!ed) return;
+  try {
+    const payload = await api('readClipboardPayload');
+    const inCode = !!codeBlockAtCaret();
+    const text = cleanMatchedPaste({ text: payload?.text ?? '', html: payload?.html ?? '', inCode });
+    if (!text) { notify('剪贴板没有可粘贴的文本。', true); return; }
+    ed.insert(text);
+  } catch (error) { notify(error.message, true); }
+}
+function insertParagraphAround(direction) {
+  const ed = current()?.editor;
+  if (!ed) return;
+  const text = ed.text();
+  const edit = insertParagraphEdit(text, ed.caretOffset(), direction);
+  ed.view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.caret }, scrollIntoView: true });
+  ed.view.focus();
+}
+function insertFootnoteNow() {
+  const ed = current()?.editor;
+  if (!ed) return;
+  const edit = insertFootnote(ed.text(), ed.caretOffset());
+  ed.view.dispatch({ changes: { from: 0, to: ed.text().length, insert: edit.text }, selection: { anchor: edit.caret }, scrollIntoView: true });
+  ed.view.focus();
+  notify(`已插入脚注 [^${edit.number}] 并在文末补全定义`);
+}
+function autoIndentCode(whole) {
+  const ed = current()?.editor;
+  if (!ed) return;
+  const block = codeBlockAtCaret();
+  if (!block) { notify('请先把光标放入代码块。', true); return; }
+  const raw = block.rawBody;
+  const trailing = /\n$/.test(raw);
+  const source = trailing ? raw.slice(0, -1) : raw;
+  const lines = source.split('\n');
+  const text = ed.text();
+  const bodyStartLine = (text.slice(0, block.bodyStart).match(/\n/g) || []).length + 1;
+  const selection = ed.view.state.selection.main;
+  const firstLine = ed.view.state.doc.lineAt(selection.from).number;
+  const lastLine = ed.view.state.doc.lineAt(selection.to).number;
+  let startIndex = 0;
+  let endIndex = lines.length;
+  if (!whole) {
+    startIndex = Math.max(0, Math.min(lines.length - 1, firstLine - bodyStartLine));
+    endIndex = Math.max(startIndex + 1, Math.min(lines.length, lastLine - bodyStartLine + 1));
+  }
+  const nextRaw = reindentFenceBody(raw, startIndex, endIndex, {
+    language: block.language, indentSize: Number(prefs.indentSize) || 2
+  });
+  ed.view.dispatch({ changes: { from: block.bodyStart, to: block.bodyEnd, insert: nextRaw }, scrollIntoView: true });
+  const anchorLine = ed.view.state.doc.lineAt(Math.min(block.bodyStart, ed.view.state.doc.length));
+  ed.view.dispatch({ selection: { anchor: anchorLine.from }, scrollIntoView: true });
+  ed.view.focus();
+  notify(whole ? '已自动缩进整段代码' : '已自动缩进选中代码');
+}
+async function reloadAllImages() {
+  const editor = current()?.editor;
+  if (!editor) return;
+  editor.refreshRendered();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const stamp = Date.now();
+  for (const img of document.querySelectorAll('.md-widget img')) {
+    const raw = img.getAttribute('src') || '';
+    if (!raw) continue;
+    try {
+      const url = new URL(raw, location.href);
+      url.searchParams.set('reload', String(stamp));
+      img.loading = 'eager';
+      img.src = url.toString();
+    } catch {
+      img.loading = 'eager';
+      img.src = `${raw}${raw.includes('?') ? '&' : '?'}reload=${stamp}`;
+    }
+  }
+  notify('已重新加载所有图片');
+}
+async function saveAllDocuments() {
+  const list = [...documents.values()].filter(doc => !cleanWelcome(doc));
+  let dirtyCount = 0;
+  let unnamed = 0;
+  let saved = 0;
+  let failed = 0;
+  for (const doc of list) {
+    if (!doc.dirty) continue;
+    dirtyCount++;
+    if (!doc.path) unnamed++;
+    await save(doc, !doc.path, { commitCell: true });
+    if (doc.dirty) failed++; else saved++;
+  }
+  if (!dirtyCount) { notify('没有需要保存的修改。'); return; }
+  const parts = [];
+  if (saved) parts.push(`已保存 ${saved} 篇文档`);
+  if (unnamed) parts.push(`包含 ${unnamed} 篇未命名草稿`);
+  if (failed) parts.push(`${failed} 篇未保存`);
+  notify(parts.join('，'), failed > 0);
+}
+async function closeAllDocuments() {
+  const ids = [...documents.keys()];
+  for (const id of ids) {
+    if (!documents.has(id)) continue;
+    const closed = await closeDocument(id, false);
+    if (!closed) return;
+  }
+  if (!documents.size) await addDocument(await api('newDocument', ''), true);
+  notify('已关闭全部文档');
+}
+async function duplicateCurrent() {
+  const doc = current();
+  if (!doc) return;
+  try {
+    await flush(doc);
+    const record = await api('duplicateDocument', doc.id);
+    if (!record) return;
+    await addDocument(record, true);
+    notify(doc.path ? `已创建副本：${record.name}` : '已创建草稿副本');
+  } catch (error) { notify(error.message, true); }
+}
+async function moveCurrentTo() {
+  const doc = current();
+  if (!doc) return;
+  if (!doc.path) { notify('请先保存文档。', true); return; }
+  try {
+    await documentOperation(doc, async () => {
+      await flush(doc);
+      const result = await api('moveDocumentTo', doc.id);
+      if (!result) return;
+      await applySavedDocument(doc, result);
+      if (folder) { folder = await api('refreshFolder'); drawSidebar(); }
+      notify(`已移动到：${result.path}`);
+    });
+  } catch (error) { notify(error.message, true); }
+}
+async function openFileInfoNow() {
+  const doc = current();
+  if (!doc) return;
+  await flush(doc).catch(() => {});
+  try {
+    const info = await api('fileInfo', doc.id);
+    const stats = info.statistics || {};
+    const time = value => value ? new Date(value).toLocaleString(activeUiLanguage() === 'en' ? 'en-US' : 'zh-CN') : (info.saved ? '—' : '未保存草稿');
+    const rows = [
+      ['路径', info.path || '未保存草稿'],
+      ['文件大小', `${Number(info.size) || 0} 字节（${((Number(info.size) || 0) / 1024).toFixed(2)} KB）`],
+      ['编码', info.encoding || 'UTF-8'],
+      ['换行符', info.lineEnding || 'LF'],
+      ['字数', String(stats.words ?? 0)],
+      ['字符数', String(stats.characters ?? 0)],
+      ['行数', String(stats.lines ?? 0)],
+      ['段落数', String(stats.paragraphs ?? 0)],
+      ['创建时间', time(info.created)],
+      ['修改时间', time(info.modified)]
+    ];
+    showDialog('文件信息', `<table class="info-table" id="file-info-table"><tbody>${rows.map(([key, value]) => `<tr><th>${escapeHTML(key)}</th><td>${escapeHTML(value)}</td></tr>`).join('')}</tbody></table><div class="dialog-actions"><button class="primary" data-dismiss>关闭</button></div>`);
+  } catch (error) { notify(error.message, true); }
+}
+async function revealCurrentInTree() {
+  const doc = current();
+  if (!doc) return;
+  if (!doc.path) { notify('请先保存文档。', true); return; }
+  try {
+    const result = await api('revealInTree', doc.id);
+    if (!result?.folder) return;
+    const changed = !!result.changed || folder?.path !== result.folder.path;
+    folder = result.folder;
+    sideMode = 'files';
+    setSidebarVisible(true);
+    drawSidebar();
+    refreshSearch();
+    saveSession();
+    requestAnimationFrame(() => {
+      const target = [...document.querySelectorAll('#side-content [data-tree-path]')]
+        .find(node => node.dataset.treePath === result.path && node.dataset.treeKind === 'file');
+      if (!target) { notify('已定位到文件所在目录，请在文件树中查看。'); return; }
+      for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
+      target.classList.add('reveal-target');
+      target.setAttribute('aria-current', 'page');
+      target.scrollIntoView({ block: 'center' });
+      setTimeout(() => target.classList.remove('reveal-target'), 2200);
+    });
+    if (changed) notify(`已打开文稿所在文件夹：${folder.path}`);
+  } catch (error) { notify(error.message, true); }
+}
+async function reloadFromDiskNow() {
+  const doc = current();
+  if (!doc) return;
+  if (!doc.path) { notify('文档尚未保存到文件。', true); return; }
+  const reload = async () => {
+    try {
+      const record = await api('reloadDocument', doc.id);
+      await applyDiskVersion(doc.id, record);
+      if (record.encoding) doc.encoding = record.encoding;
+      updateStats(); drawSidebar();
+      notify(record.discarded ? `已重新加载磁盘版本。本地内容已另存为：${record.discarded}` : '已重新加载磁盘版本。');
+    } catch (error) { notify(error.message, true); }
+  };
+  if (!doc.dirty) { await reload(); return; }
+  showDialog('从磁盘重新加载', `<p class="dialog-description">“${escapeHTML(doc.name)}”有未保存的修改。重新加载会读取磁盘上的内容，当前本地内容会另存为恢复副本。</p><div class="dialog-actions"><button data-dismiss>取消</button><button class="primary" id="reload-disk-confirm">重新加载</button></div>`);
+  $('#reload-disk-confirm').addEventListener('click', () => { $('#dialog').close(); reload(); });
+}
+async function reopenWithEncodingNow(encoding) {
+  const doc = current();
+  if (!doc) return;
+  if (!doc.path) { notify('文档尚未保存到文件。', true); return; }
+  try {
+    const record = await api('reopenWithEncoding', doc.id, encoding);
+    doc.savedContent = record.content;
+    if (record.encoding) doc.encoding = record.encoding;
+    doc.error = '';
+    doc.editor.setContent(record.content);
+    doc.dirty = doc.content !== record.content;
+    updateChrome(); updateStats(); drawSidebar();
+    notify(record.discarded ? `已以 ${record.encoding} 重新打开。本地内容已另存为：${record.discarded}` : `已以 ${record.encoding} 重新打开`);
+  } catch (error) { notify(error.message, true); }
+}
+function openPageSetupNow() {
+  const config = { ...defaultPdfExport(), ...(prefs.pdfExport || {}) };
+  const sizes = [['css', '跟随打印样式（A4）'], ['A0', 'A0'], ['A1', 'A1'], ['A2', 'A2'], ['A3', 'A3'], ['A4', 'A4'], ['A5', 'A5'], ['A6', 'A6'], ['Letter', 'Letter'], ['Legal', 'Legal'], ['Tabloid', 'Tabloid'], ['Ledger', 'Ledger']];
+  const margins = [['css', '与打印样式一致（20 / 18 mm）'], ['normal', '常规（1 in）'], ['narrow', '窄（0.5 in）'], ['wide', '宽（1.5 in）']];
+  showDialog('页面设置', `<form class="setup-form" id="page-setup-form">
+    <label>纸张尺寸<select id="page-setup-size" name="pageSize">${sizes.map(([value, label]) => `<option value="${value}" ${config.pageSize === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label>方向<select id="page-setup-orientation" name="orientation"><option value="portrait" ${config.landscape ? '' : 'selected'}>纵向</option><option value="landscape" ${config.landscape ? 'selected' : ''}>横向</option></select></label>
+    <label>页边距<select id="page-setup-margins" name="margins">${margins.map(([value, label]) => `<option value="${value}" ${config.margins === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label>页眉<input id="page-setup-header" name="header" type="text" maxlength="500" value="${escapeHTML(config.header || '')}" placeholder="例如：\${pageNo} / \${pageCount}"></label>
+    <label>页脚<input id="page-setup-footer" name="footer" type="text" maxlength="500" value="${escapeHTML(config.footer || '')}" placeholder="例如：第 \${pageNo} 页"></label>
+    <label class="checkbox-label"><span>显示页码</span><input id="page-setup-page-numbers" name="pageNumbers" type="checkbox" ${config.pageNumbers ? 'checked' : ''}></label>
+    <div class="dialog-actions"><button type="button" data-dismiss>取消</button><button class="primary" type="submit">保存</button></div>
+  </form>`);
+}
+async function moveTabToNewWindow() {
+  const doc = current();
+  if (!doc) return;
+  await flush(doc).catch(() => {});
+  const keepOriginal = documents.size <= 1;
+  try {
+    const result = await api('moveTabToNewWindow', doc.id, !keepOriginal);
+    if (!result?.moved) return;
+    if (!keepOriginal) {
+      const id = doc.id;
+      clearTimeout(doc.viewTimer); clearTimeout(doc.timer); clearTimeout(doc.statsTimer);
+      doc.editor.destroy();
+      documents.delete(id);
+      refreshSearch();
+      if (documents.size) activate([...documents.keys()].at(-1), false);
+      else { activeId = undefined; await addDocument(await api('newDocument', ''), false); }
+      drawSidebar(); saveSession();
+    }
+    notify('已移到新窗口');
+  } catch (error) { notify(error.message, true); }
+}
+async function mergeAllWindowsNow() {
+  try {
+    const records = await api('mergeAllWindows');
+    let merged = 0;
+    for (const record of records || []) {
+      if (!record) continue;
+      if (documents.has(record.id)) {
+        const existing = documents.get(record.id);
+        if (record.replaceContent && existing && existing.content !== record.content) {
+          existing.savedContent = record.dirty ? '' : record.content;
+          existing.editor.setContent(record.content);
+          existing.dirty = !!record.dirty;
+          updateChrome(); updateStats(); drawSidebar();
+        }
+        continue;
+      }
+      const activeDoc = current();
+      if (activeDoc && cleanWelcome(activeDoc) && documents.size === 1) {
+        welcomeId = null;
+        await closeDocument(activeDoc.id, false);
+      }
+      await addDocument(record, true);
+      merged++;
+    }
+    notify(merged ? `已合并 ${merged} 篇文档` : '没有其他窗口可合并');
+  } catch (error) { notify(error.message, true); }
+}
+function showHelpTopic(topic) {
+  const topics = {
+    'whats-new': ['更新内容', '<h3>本版本重点</h3><p>补齐 Typora 1.14.18 的文件、编辑、段落、图像、视图、窗口与帮助菜单入口：全部保存 / 关闭全部、创建副本、移动到…、文件信息、在文件树中显示、从磁盘重新加载、指定编码重新打开与独立页面设置。</p><p>新增替换与空格子菜单、拼写检查、代码自动缩进、按块边界插入段落、脚注自动编号与定义补全、网络图片插入、图片缩放与重新加载缓存失效，以及字数统计 / 大纲浮窗。</p>', 'What\'s New', '<h3>Highlights</h3><p>Completed the Typora 1.14.18 File, Edit, Paragraph, Image, View, Window and Help menu entries: Save All / Close All, Duplicate, Move To…, File Info, Reveal in File Tree, Reload from Disk, Reopen with Encoding and independent Page Setup.</p><p>Added Substitutions and Whitespace submenus, spell check, code auto-indent, insert paragraph at block boundaries, automatic footnote numbering and definitions, online image insertion, image zoom and reload cache busting, plus the word count and outline popovers.</p>'],
+    'quick-start': ['快速入门', '<h3>开始写作</h3><p>按 <kbd>⌘/Ctrl+N</kbd> 新建文稿，<kbd>⌘/Ctrl+O</kbd> 打开已有 Markdown 文件。行首输入 <code>/</code> 可快速插入标题、列表、表格和代码块。</p><h3>排版与源码</h3><p>离开当前段落后文字会按 Markdown 排版；点击排版内容即可继续编辑。按 <kbd>⌘/Ctrl+/</kbd> 切换 Markdown 源码模式。</p><h3>导出与发布</h3><p>文件 → 导出支持 PDF、HTML、PNG 以及通过 Pandoc 转换的 Word / OpenOffice / Epub 等格式；页面设置可控制纸张、方向、页边距、页眉页脚与页码。</p>', 'Quick Start', '<h3>Start Writing</h3><p>Press <kbd>⌘/Ctrl+N</kbd> for a new document and <kbd>⌘/Ctrl+O</kbd> to open an existing Markdown file. Type <code>/</code> at the start of a line to insert headings, lists, tables and code blocks.</p><h3>Typesetting and Source</h3><p>Text is typeset as Markdown once you leave the current paragraph; click typeset content to keep editing. Press <kbd>⌘/Ctrl+/</kbd> to toggle Markdown source mode.</p><h3>Export and Publish</h3><p>File → Export supports PDF, HTML, PNG and Pandoc formats such as Word / OpenOffice / Epub; Page Setup controls paper, orientation, margins, headers, footers and page numbers.</p>'],
+    'markdown-reference': ['Markdown 语法参考', '<h3>标题与段落</h3><pre># 一级标题\n## 二级标题\n正文段落</pre><h3>强调与行内标记</h3><pre>**粗体**  *斜体*  ~~删除线~~  ==高亮==  `行内代码`</pre><h3>列表与引用</h3><pre>- 无序列表\n1. 有序列表\n- [ ] 任务项\n> 引用内容</pre><h3>链接与图片</h3><pre>[链接文字](https://example.com)\n![替代文字](assets/image.png)</pre><h3>代码块与公式块</h3><pre>```js\nconsole.log("hello");\n```\n$$\nE = mc^2\n$$</pre><h3>表格</h3><pre>| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |</pre><h3>脚注</h3><pre>正文引用[^1]\n\n[^1]: 脚注定义内容</pre>', 'Markdown Reference', '<h3>Headings and Paragraphs</h3><pre># Heading 1\n## Heading 2\nParagraph text</pre><h3>Emphasis and Inline Marks</h3><pre>**Bold**  *Italic*  ~~Strike~~  ==Highlight==  `Inline Code`</pre><h3>Lists and Quotes</h3><pre>- Bullet list\n1. Ordered list\n- [ ] Task item\n> Quoted text</pre><h3>Links and Images</h3><pre>[Link text](https://example.com)\n![Alt text](assets/image.png)</pre><h3>Code and Math Blocks</h3><pre>```js\nconsole.log("hello");\n```\n$$\nE = mc^2\n$$</pre><h3>Tables</h3><pre>| Column 1 | Column 2 |\n| --- | --- |\n| Cell | Cell |</pre><h3>Footnotes</h3><pre>Body reference[^1]\n\n[^1]: Footnote definition</pre>'],
+    'pandoc': ['安装与使用 Pandoc', '<h3>为什么需要 Pandoc</h3><p>墨页的 Word (.docx)、OpenOffice (.odt)、RTF、Epub、LaTeX、MediaWiki、reStructuredText、Textile 与 OPML 导出，以及这些格式的导入都依赖本机的 Pandoc。</p><h3>安装</h3><p>macOS 可使用 Homebrew：<code>brew install pandoc</code>；Windows 可从 pandoc.org/installing.html 下载安装包；Linux 使用发行版包管理器安装。</p><h3>在墨页中使用</h3><p>安装后在偏好设置 → 导出 → Pandoc 路径中填写可执行文件路径（留空自动检测），重启或重新导出即可解锁全部格式。</p>', 'Install and Use Pandoc', '<h3>Why Pandoc</h3><p>Inkstone exports to Word (.docx), OpenOffice (.odt), RTF, Epub, LaTeX, MediaWiki, reStructuredText, Textile and OPML, and imports those formats, through local Pandoc.</p><h3>Install</h3><p>On macOS use Homebrew: <code>brew install pandoc</code>; on Windows download the installer from pandoc.org/installing.html; on Linux use your distribution package manager.</p><h3>Use in Inkstone</h3><p>After installing, set the Pandoc executable path in Preferences → Export → Pandoc Path (leave blank to auto-detect); restart or export again to unlock all formats.</p>'],
+    'custom-themes': ['自定义主题', '<h3>内置主题</h3><p>墨页内置 Github、Gothic、Newsprint、Night、Pixyll 与 Whitey 六套原创自绘的同风格主题（系统字体栈，不含第三方主题或字体文件），可在主题菜单或偏好设置 → 外观中切换。</p><h3>自定义 CSS</h3><p>从主题菜单或偏好设置打开主题文件夹，将 <code>.css</code> 文件放入其中，重新打开偏好设置即可在主题下拉列表里选择“自定义 · 文件名”。主题中的相对字体与图片引用会被本地加载为内联资源。</p>', 'Custom Themes', '<h3>Built-in Themes</h3><p>Inkstone includes six original built-in themes in familiar styles: Github, Gothic, Newsprint, Night, Pixyll and Whitey. They use system font stacks and bundle no third-party themes or font files. Switch them from the Theme menu or Preferences → Appearance.</p><h3>Custom CSS</h3><p>Open the theme folder from the Theme menu or Preferences, place a <code>.css</code> file there, then reopen Preferences and pick “Custom · filename” in the theme list. Relative fonts and images in a theme are inlined locally.</p>'],
+    'images': ['在墨页中使用图片', '<h3>插入图片</h3><p>可直接粘贴或拖入图片，也可使用段落 → 插入图片…、格式 → 图像 → 插入本地图片… 或插入网络图片…。</p><h3>保存位置</h3><p>偏好设置 → 图片中可设置复制到当前目录、<code>./assets</code>、<code>./${filename}.assets</code> 或自定义路径，并控制相对路径、<code>./</code> 前缀与 URL 转义。</p><h3>图片工具</h3><p>格式 → 图像支持打开图片位置、转换 Markdown / HTML 图片语法、缩放图片、复制 / 移动 / 删除图片、批量复制 / 移动所有图片、重新加载所有图片，以及通过 PicGo / PicList / 自定义命令上传图片。</p>', 'Use Images in Inkstone', '<h3>Insert Images</h3><p>Paste or drop images directly, or use Paragraph → Insert Image…, Format → Images → Insert Local Images… or Insert Online Image….</p><h3>Save Location</h3><p>Preferences → Images lets you copy images to the current folder, <code>./assets</code>, <code>./${filename}.assets</code> or a custom path, and control relative paths, the <code>./</code> prefix and URL escaping.</p><h3>Image Tools</h3><p>Format → Images supports revealing image locations, switching Markdown / HTML image syntax, zooming, copying / moving / deleting images, bulk copy / move of all images, reloading all images, and uploading through PicGo / PicList / a custom command.</p>'],
+    'changelog': ['更新日志', '<h3>v1.1.0</h3><ul><li>补齐 Typora 1.14.18 差异中的核心菜单项与真实交互行为。</li><li>新增全部保存、关闭全部、创建副本、移动到、文件信息、从磁盘重新加载与指定编码重新打开。</li><li>新增独立页面设置、替换 / 拼写 / 空格子菜单、代码工具自动缩进、块边界插入段落与脚注自动补全。</li><li>新增网络图片插入、图片缩放与重新加载缓存刷新，以及字数统计与大纲浮窗。</li></ul><h3>更早版本</h3><ul><li>v1.0：主题、偏好七页、语法开关、导出格式与图片上传。</li><li>v0.9：表格图形化编辑、保存历史、外部修改提示与撤销。</li></ul>', 'Change Log', '<h3>v1.1.0</h3><ul><li>Completed the core menu entries and real behaviours from the Typora 1.14.18 parity gap list.</li><li>Added Save All, Close All, Duplicate, Move To, File Info, Reload from Disk and Reopen with Encoding.</li><li>Added independent Page Setup, Substitutions / Spelling / Whitespace submenus, code auto-indent, block-boundary paragraph insertion and automatic footnotes.</li><li>Added online image insertion, image zoom and reload cache busting, plus word count and outline popovers.</li></ul><h3>Earlier Versions</h3><ul><li>v1.0: themes, seven preferences pages, syntax switches, export formats and image upload.</li><li>v0.9: visual table editing, save history, external change prompts and undo.</li></ul>'],
+    'credits': ['致谢', '<p>墨页使用并感谢以下开源项目：CodeMirror 6、markdown-it 及其插件、KaTeX、highlight.js、Mermaid、DOMPurify、lucide-static、parse5、fflate、Vite 与 Electron。</p><p>同时感谢 Typora 提供的优秀 Markdown 编辑体验与菜单设计参考。</p>', 'Credits', '<p>Inkstone uses and thanks these open-source projects: CodeMirror 6, markdown-it and its plugins, KaTeX, highlight.js, Mermaid, DOMPurify, lucide-static, parse5, fflate, Vite and Electron.</p><p>Thanks also to Typora for an excellent Markdown editing experience and menu design reference.</p>']
+  };
+  const entry = topics[topic] || topics['quick-start'];
+  const english = activeUiLanguage() === 'en';
+  showDialog(english ? entry[2] : entry[0], `<div class="help-text" id="help-topic" data-topic="${escapeHTML(topic)}">${english ? entry[3] : entry[1]}</div>`);
 }
 async function runCommand(command, detail) {
   const editor = current()?.editor;
   try {
     if (/^heading-[1-6]$/.test(command)) { editor?.prefix('#'.repeat(Number(command.slice(-1))) + ' '); return; }
-    const wrap = { bold: ['**', '**'], italic: ['*', '*'], strike: ['~~', '~~'], 'inline-code': ['`', '`'], link: ['[', '](https://)', '链接文字'] };
+    if (command.startsWith('table-') && command !== 'table') { await runTableCommand(command); return; }
+    const wrap = { bold: ['**', '**'], italic: ['*', '*'], strike: ['~~', '~~'], 'inline-code': ['`', '`'], link: ['[', '](https://)', '链接文字'], comment: ['<!-- ', ' -->'], 'inline-math': ['$', '$'], highlight: ['==', '=='], superscript: ['^', '^'], subscript: ['~', '~'] };
     if (wrap[command]) { editor?.wrap(...wrap[command]); return; }
-    const inserts = { code: '\n```typescript\n\n```\n', math: '\n$$\nE = mc^2\n$$\n', table: '\n| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |\n', diagram: '\n```mermaid\nflowchart LR\n  A[开始] --> B[完成]\n```\n', toc: '\n[TOC]\n' };
+    const inserts = {
+      code: '\n```typescript\n\n```\n', math: '\n$$\nE = mc^2\n$$\n', table: '\n| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |\n',
+      diagram: '\n```mermaid\nflowchart LR\n  A[开始] --> B[完成]\n```\n', toc: '\n[TOC]\n', 'horizontal-rule': '\n---\n',
+      'yaml-front-matter': '---\ntitle: 新文档\n---\n\n', 'link-reference': '\n[链接]: https://\n'
+    };
+    if (command === 'footnote') { insertFootnoteNow(); return; }
     if (inserts[command]) { editor?.insert(inserts[command]); return; }
     const simple = {
       'paragraph': () => editor?.heading(0),
@@ -2014,6 +3332,67 @@ async function runCommand(command, detail) {
       'jump-top': () => editor?.jumpTop(),
       'jump-bottom': () => editor?.jumpBottom(),
       'jump-to-selection': () => editor?.jumpToSelection(),
+      'jump-line-start': () => { const ctx = lineContext(); if (ctx) ctx.ed.selectRange(ctx.from, ctx.from); },
+      'jump-line-end': () => { const ctx = lineContext(); if (ctx) ctx.ed.selectRange(ctx.to, ctx.to); },
+      'select-block': () => { const range = blockRange(); if (range) editor?.selectRange(range.start, range.end); },
+      'delete-block': () => { const range = blockRange(); if (range) editor?.replaceRange(range.start, range.end, ''); },
+      'select-word': () => editor?.selectScope(),
+      'move-row-up': () => moveCurrentLine(-1),
+      'move-row-down': () => moveCurrentLine(1),
+      'insert-paragraph-before': () => insertParagraphAround('before'),
+      'insert-paragraph-after': () => insertParagraphAround('after'),
+      'code-auto-indent-selected': () => autoIndentCode(false),
+      'code-auto-indent-whole': () => autoIndentCode(true),
+      'task-toggle': () => toggleTaskFlag('toggle'),
+      'task-complete': () => toggleTaskFlag('complete'),
+      'task-incomplete': () => toggleTaskFlag('incomplete'),
+      'alert-note': () => applyAlertBlock('NOTE'),
+      'alert-tip': () => applyAlertBlock('TIP'),
+      'alert-important': () => applyAlertBlock('IMPORTANT'),
+      'alert-warning': () => applyAlertBlock('WARNING'),
+      'alert-caution': () => applyAlertBlock('CAUTION'),
+      'line-endings-crlf': () => editor?.setLineEnding('crlf'),
+      'line-endings-lf': () => editor?.setLineEnding('lf'),
+      'math-refresh': () => editor?.refreshRendered(),
+      'copy-plain': () => api('writeClipboard', { text: editor?.selectedText() ?? '' }),
+      'copy-without-theme-styling': () => runCommand('copy-html'),
+      'paste-match-style': () => pasteMatchStyle(),
+      'copy-image-content': async () => { const target = imageTarget(); if (!target) { notify('请先把光标放在图片上。', true); return; } await api('copyImageContent', activeId, target.src, target.imageRoot ?? null); notify('图片内容已复制到剪贴板'); },
+      'spellcheck-document': () => { editor?.checkSpelling?.(); notify('已检查当前文稿的拼写'); },
+      'save-all': () => saveAllDocuments(),
+      'close-all': () => closeAllDocuments(),
+      duplicate: () => duplicateCurrent(),
+      'move-to': () => moveCurrentTo(),
+      'file-info': () => openFileInfoNow(),
+      'reveal-in-tree': () => revealCurrentInTree(),
+      'reload-from-disk': () => reloadFromDiskNow(),
+      'image-insert-online': () => insertOnlineImageNow(),
+      'image-zoom': () => performImageZoom(imageTarget(), detail),
+      'image-reload-all': () => reloadAllImages(),
+      'toggle-editor-toolbar': () => setPreferences({ showEditorToolbar: !prefs.showEditorToolbar }),
+      'toggle-tab-bar': () => setPreferences({ showTabs: prefs.showTabs === false }),
+      'word-count-popover': () => toggleStatusPopover('words'),
+      'outline-popover': () => toggleStatusPopover('outline'),
+      'move-tab-to-new-window': () => moveTabToNewWindow(),
+      'merge-all-windows': () => mergeAllWindowsNow(),
+      'open-link': () => { const target = currentLinkTarget(); if (target) return navigateLink(target); },
+      'copy-link-address': async () => { const target = currentLinkTarget(); if (target) { await api('writeClipboard', { text: target }); notify('链接地址已复制'); } },
+      'image-multi': () => insertLocalImagesNow(),
+      'image-switch-syntax': () => switchImageSyntax(),
+      'image-reveal': async () => { const target = imageTarget(); if (!target) { notify('请先把光标放在图片上。', true); return; } await api('imageReveal', activeId, target.src, target.imageRoot ?? null); },
+      'image-delete': async () => { const target = imageTarget(); if (!target) { notify('请先把光标放在图片上。', true); return; } const done = await api('imageDelete', activeId, target.src, target.imageRoot ?? null); if (done) notify('图片文件已移到废纸篓'); },
+      'image-upload': async () => { const target = imageTarget(true); if (!target) { notify('请先把光标放在图片上或右键点击图片。', true); return; } await uploadImageRefs([target.src]); },
+      'image-upload-all': () => uploadImageRefs(localImageReferences()),
+      'image-copy-to': async () => { const target = imageTarget(); if (!target) { notify('请先把光标放在图片上。', true); return; } const reference = await api('imageCopyTo', activeId, target.src, target.imageRoot ?? null); if (reference) { rewriteImageReferences([[target.src, reference]]); notify('图片已复制到所选文件夹'); } },
+      'image-move-to': async () => { const target = imageTarget(); if (!target) { notify('请先把光标放在图片上。', true); return; } const reference = await api('imageMoveTo', activeId, target.src, target.imageRoot ?? null); if (reference) { rewriteImageReferences([[target.src, reference]]); notify('图片已移动并更新引用'); } },
+      'image-copy-all': () => runImageBulk('copy'),
+      'image-move-all': () => runImageBulk('move'),
+      'code-copy-content': async () => {
+        const block = codeBlockAtCaret();
+        if (!block) { notify('请先把光标放入代码块。', true); return; }
+        await api('writeClipboard', { text: block.body });
+        notify('代码块内容已复制');
+      },
       replace: () => editor?.find(),
       'clear-format': () => editor?.clearFormat(),
       underline: () => editor?.wrap('<u>', '</u>', '文字'),
@@ -2154,11 +3533,45 @@ async function runCommand(command, detail) {
       case 'focus': await setPreferences({ focus: !prefs.focus }); break;
       case 'typewriter': await setPreferences({ typewriter: !prefs.typewriter }); break;
       case 'theme': {
+        if (String(prefs.theme).startsWith('builtin:')) {
+          const ids = BUILTIN_THEMES.map(([id]) => id);
+          await setPreferences({ theme: ids[(ids.indexOf(prefs.theme) + 1) % ids.length] });
+          break;
+        }
         const themes = ['light', 'dark', 'sepia'];
         const currentTheme = prefs.theme === 'system' ? document.documentElement.dataset.theme : prefs.theme;
         await setPreferences({ theme: themes[(themes.indexOf(currentTheme) + 1) % themes.length] });
         break;
       }
+      case 'set-theme': {
+        if (THEME_IDS.has(detail)) await setPreferences({ theme: detail });
+        break;
+      }
+      case 'toggle-pref': {
+        if (detail && Object.prototype.hasOwnProperty.call(prefs, detail)) {
+          const currentValue = detail === 'firstLineIndent' || detail === 'indentFirstLine'
+            ? !!(prefs.firstLineIndent || prefs.indentFirstLine)
+            : !!prefs[detail];
+          await setPreferences({ [detail]: !currentValue });
+          if (detail === 'insertFinalNewLine') notify(prefs.insertFinalNewLine ? '保存时将在文末添加空行' : '已关闭文末空行');
+        }
+        break;
+      }
+      case 'theme-system': await setPreferences({ theme: 'system' }); break;
+      case 'theme-light': await setPreferences({ theme: 'light' }); break;
+      case 'theme-dark': await setPreferences({ theme: 'dark' }); break;
+      case 'theme-sepia': await setPreferences({ theme: 'sepia' }); break;
+      case 'read-only': {
+        await setPreferences({ readOnly: !prefs.readOnly });
+        notify(prefs.readOnly ? '已进入只读模式' : '已退出只读模式');
+        break;
+      }
+      case 'always-on-top': {
+        await setPreferences({ alwaysOnTop: !prefs.alwaysOnTop });
+        notify(prefs.alwaysOnTop ? '窗口已保持在最前端' : '已取消保持最前端');
+        break;
+      }
+      case 'status-bar': await setPreferences({ statusBarVisible: prefs.statusBarVisible === false }); break;
       case 'toggle-ui': await setPreferences({ uiMode: prefs.uiMode === 'workbench' ? 'typora' : 'workbench' }); break;
       case 'quote': editor?.prefix('> '); break;
       case 'task': editor?.prefix('- [ ] '); break;
@@ -2184,12 +3597,15 @@ async function runCommand(command, detail) {
         // last successful PDF defaults are visible here too.
         const latestSettings = await api('settings').catch(() => null);
         syncPdfSettings(prefs, latestSettings);
-        const external = ['docx', 'odt', 'epub', 'tex', 'rst'];
+        const external = ['docx', 'odt', 'rtf', 'epub', 'tex', 'rst', 'mediawiki', 'textile', 'opml'];
         // The browser preview only knows the browser's print dialog and a
         // download; it must not advertise PNG or the main-process PDF options.
         const formats = native ? ['pdf', 'png', 'html'] : ['pdf', 'html'];
         const descriptions = {
           pdf: '适合打印或发送',
+          docx: 'Word 文档（Pandoc）', odt: 'OpenOffice 文档（Pandoc）', rtf: 'RTF 富文本（Pandoc）',
+          epub: 'EPUB 电子书（Pandoc）', tex: 'LaTeX 源码（Pandoc）', rst: 'reStructuredText（Pandoc）',
+          mediawiki: 'MediaWiki 标记（Pandoc）', textile: 'Textile 标记（Pandoc）', opml: 'OPML 大纲（Pandoc）',
           html: '自包含样式与图片',
           'html-unstyled': '无样式 · 语义 HTML',
           png: '整篇长图 · 离线捕获',
@@ -2198,7 +3614,9 @@ async function runCommand(command, detail) {
         const formatButton = format => {
           const needsPandoc = external.includes(format);
           const locked = needsPandoc && !capabilities.installed;
-          const label = ({ html: '网页 · HTML', png: '长图 · PNG', 'html-unstyled': '无样式 HTML' })[format] || format.toUpperCase();
+          const label = ({ html: '网页 · HTML', png: '长图 · PNG', 'html-unstyled': '无样式 HTML',
+            docx: 'Word · DOCX', odt: 'OpenOffice · ODT', rtf: 'RTF', epub: 'EPUB', tex: 'LaTeX', rst: 'reStructuredText',
+            mediawiki: 'MediaWiki', textile: 'Textile', opml: 'OPML' })[format] || format.toUpperCase();
           const description = descriptions[format] || (!needsPandoc ? '直接导出' : locked ? '需要 Pandoc（未安装）' : 'Pandoc 可用');
           return `<button data-export="${format}" ${locked ? 'disabled aria-disabled="true"' : ''}><strong>${label}</strong><span>${description}</span>${icon('chevron')}</button>`;
         };
@@ -2212,14 +3630,38 @@ async function runCommand(command, detail) {
           <details class="export-details" id="more-export-formats"><summary>更多格式</summary>
           <div class="export-options">${['html-unstyled', 'zip', ...external].map(formatButton).join('')}</div><p class="dialog-description">${note}</p></details>`
           : `<p class="dialog-description">${note}</p>`;
-        showDialog('导出文档', `<div class="export-options">${options}</div><button class="publish-entry" data-menu-command="publish">${icon('publish')}排版与发布${icon('chevron')}</button>${advanced}`);
+        const profilePicker = native
+          ? `<label class="export-profile-picker"><span>使用导出配置</span><select id="export-profile-select"><option value="">不使用配置</option>${exportProfiles().map(profile => `<option value="${escapeHTML(profile.id)}">${escapeHTML(localizeText(profile.name))} · ${escapeHTML(localizeText(profileFormatLabel(profile.format)))}</option>`).join('')}</select></label>`
+          : '';
+        showDialog('导出文档', `${profilePicker}<div class="export-options">${options}</div><button class="publish-entry" data-menu-command="publish">${icon('publish')}排版与发布${icon('chevron')}</button>${advanced}`);
         break;
       }
+      case 'export-profiles': await openExportProfilesNow(); break;
+      case 'shortcuts': await openShortcutsNow(); break;
+      case 'pinned-folders-changed':
+        prefs = { ...prefs, pinnedFolders: Array.isArray(detail) ? detail : [] };
+        drawSidebar();
+        break;
+      case 'export-format': await exportDocument(String(detail || 'html')); break;
+      case 'export-with-previous': await exportWithPrevious(false); break;
+      case 'export-overwrite-previous': await exportWithPrevious(true); break;
+      case 'print': await printDocumentNow(); break;
+      case 'page-setup': openPageSetupNow(); break;
+      case 'set-smart-punctuation':
+        await setPreferences({ smartPunctuation: prefs.smartPunctuation === detail ? 'off' : detail });
+        notify(prefs.smartPunctuation === 'input' ? '已开启输入时转换智能标点' : prefs.smartPunctuation === 'render' ? '已开启渲染时转换智能标点' : '已关闭智能标点转换');
+        break;
+      case 'reopen-with-encoding': await reopenWithEncodingNow(String(detail || 'UTF-8')); break;
+      case 'help-topic': showHelpTopic(String(detail || '')); break;
       case 'settings': {
         customThemes = await api('listThemes');
-        const options = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色'], ['sepia', '纸张'], ...customThemes.map(name => [`custom:${name}`, `自定义 · ${name.replace(/\.css$/i, '')}`])];
+        const options = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色'], ['sepia', '纸张'], ...BUILTIN_THEMES, ...customThemes.map(name => [`custom:${name}`, `自定义 · ${name.replace(/\.css$/i, '')}`])];
         showDialog('偏好设置', preferencesHTML(prefs, options, native));
         previewPreferences($('#preferences'));
+        if (detail) {
+          const nav = $(`#preferences [data-pref-page="${detail}"]`);
+          nav?.click();
+        }
         break;
       }
       case 'document-menu': showDialog('文档操作', `<div class="menu-list">${[...tabCommands(current()), ['save-as', '另存为…'], ['rename', '重命名 / 移动…'], ['image-root', '设置图片根目录…'], ['reveal', '在文件夹中显示'], ['history', '查看保存历史…'], ['toc', '插入文内目录'], ['task', '插入任务项'], ['quote', '插入引用'], ['trash', `移到${trashName()}`]].map(([key, label]) => `<button data-menu-command="${key}">${label}</button>`).join('')}</div>`); break;
@@ -2441,8 +3883,26 @@ document.addEventListener('click', async event => {
       switch (imageAction.dataset.imageAction) {
         case 'copy-image': await api('copyImage', id, src, imageRoot); notify('图片已复制到剪贴板'); break;
         case 'copy-path': await api('copyImagePath', id, src, imageRoot); notify('图片路径已复制到剪贴板'); break;
-        case 'copy-markdown': await api('writeClipboard', { text: `![${alt}](${src})` }); notify('Markdown 图片语法已复制'); break;
+        case 'copy-markdown': await api('writeClipboard', { text: markdownImage(alt, src) }); notify('Markdown 图片语法已复制'); break;
         case 'preview': showDialog('图片预览', `<img class="lightbox-image" src="${escapeHTML(renderedSrc)}" alt="${escapeHTML(alt)}">`); break;
+        case 'reveal': await api('imageReveal', id, src, imageRoot ?? null); notify('已在文件管理器中显示图片'); break;
+        case 'switch-syntax': switchImageSyntax({ src, alt }); break;
+        case 'copy-to': {
+          const reference = await api('imageCopyTo', id, src, imageRoot ?? null);
+          if (reference) { rewriteImageReferences([[src, reference]]); notify('图片已复制到所选文件夹'); }
+          break;
+        }
+        case 'move-to': {
+          const reference = await api('imageMoveTo', id, src, imageRoot ?? null);
+          if (reference) { rewriteImageReferences([[src, reference]]); notify('图片已移动并更新引用'); }
+          break;
+        }
+        case 'delete-file': {
+          const done = await api('imageDelete', id, src, imageRoot ?? null);
+          if (done) notify('图片文件已移到废纸篓');
+          break;
+        }
+        case 'upload': await uploadImageRefs([src]); break;
       }
     } catch (error) { notify(error.message, true); }
     return;
@@ -2456,6 +3916,33 @@ document.addEventListener('click', async event => {
       const input = document.querySelector('#preferences [name="imageRoot"]');
       if (picked && input) input.value = picked.directory;
     } catch (error) { notify(error.message, true); }
+    return;
+  }
+  const profileSelect = target?.closest?.('[data-profile-select]');
+  if (profileSelect) {
+    editingExportProfileId = profileSelect.dataset.profileSelect;
+    renderExportProfilesDialog(editingExportProfileId);
+    return;
+  }
+  const profileAction = target?.closest?.('[data-profile-action]');
+  if (profileAction) {
+    const action = profileAction.dataset.profileAction;
+    await queueExportProfileAction(async () => {
+      if (action === 'new') await createNewExportProfile();
+      else if (action === 'duplicate') await duplicateExportProfile();
+      else if (action === 'delete') await deleteExportProfile();
+      else if (action === 'save') await saveExportProfileFromForm();
+      else if (action === 'export') await exportWithProfileForm();
+    });
+    return;
+  }
+  const shortcutReset = target?.closest?.('[data-shortcut-reset]');
+  if (shortcutReset) { await resetShortcutOverride(shortcutReset.dataset.shortcutReset); return; }
+  const shortcutAction = target?.closest?.('[data-shortcut-action]');
+  if (shortcutAction) {
+    const action = shortcutAction.dataset.shortcutAction;
+    if (action === 'save') await saveShortcutOverrides();
+    else if (action === 'reset-all') await resetAllShortcutOverrides();
     return;
   }
   const menu = event.target.closest('[data-menu-command]'); if (menu) { $('#dialog').close(); await runCommand(menu.dataset.menuCommand); return; }
@@ -2553,15 +4040,63 @@ document.addEventListener('click', async event => {
   const line = target?.closest?.('[data-line]'); if (line) { event.preventDefault(); dismissCompactSidebar(); current()?.editor.jump(Number(line.dataset.line)); return; }
 });
 document.addEventListener('submit', async event => {
+  if (event.target.id === 'export-profile-form') {
+    event.preventDefault();
+    await saveExportProfileFromForm();
+    return;
+  }
+  if (event.target.id === 'page-setup-form') {
+    event.preventDefault();
+    const form = event.target;
+    const patch = {
+      pdfExport: {
+        pageSize: form.elements.pageSize.value,
+        landscape: form.elements.orientation.value === 'landscape',
+        margins: form.elements.margins.value,
+        header: form.elements.header.value,
+        footer: form.elements.footer.value,
+        pageNumbers: form.elements.pageNumbers.checked
+      }
+    };
+    try {
+      await setPreferences(patch);
+      $('#dialog').close();
+      notify('页面设置已保存，打印与 PDF 导出将使用新设置。');
+    } catch (error) { notify(error.message, true); }
+    return;
+  }
   // Document content cannot forge the preferences form and change app settings.
   if (event.target.id !== 'preferences' || event.target.closest('.prose')) return;
-  event.preventDefault(); const data = new FormData(event.target);
-  const patch = { theme: data.get('theme'), uiMode: data.get('uiMode'), fontSize: Number(data.get('fontSize')), lineWidth: Number(data.get('lineWidth')), imageRoot: String(data.get('imageRoot') ?? '').trim() };
-  patch.toolbarStyle = data.get('toolbarStyle');
-  patch.editorFont = data.get('editorFont');
-  if (native) for (const key of ['keepDrafts','pasteWebP','imageByDocument']) patch[key] = data.has(key);
-  for (const key of ['autoSave', 'restoreSession', 'paragraphMoves', 'spellcheck', 'focus', 'typewriter', 'mathNumbering', 'headingNumbering', 'showFormatbar']) patch[key] = data.has(key);
+  event.preventDefault();
+  const patch = {};
+  for (const element of event.target.elements) {
+    const name = element.name;
+    if (!name || element.disabled) continue;
+    if (element.type === 'checkbox') patch[name] = element.checked;
+    else if (element.type === 'number') { const value = Number(element.value); if (Number.isFinite(value)) patch[name] = value; }
+    else patch[name] = element.value;
+  }
+  if ('imageRoot' in patch) patch.imageRoot = String(patch.imageRoot ?? '').trim();
+  if ('pandocPath' in patch) patch.pandocPath = String(patch.pandocPath ?? '').trim();
+  if ('picgoPath' in patch) patch.picgoPath = String(patch.picgoPath ?? '').trim();
+  if ('indentSize' in patch) patch.indentSize = Number(patch.indentSize) || 2;
+  if ('fileTreePatterns' in patch) {
+    const patterns = String(patch.fileTreePatterns || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const invalid = patterns.find(pattern => pattern.length > 200 || /^!+\s*$/.test(pattern) || (pattern.match(/\[/g) || []).length !== (pattern.match(/\]/g) || []).length);
+    if (invalid) { notify(`自定义规则格式不正确：${invalid.slice(0, 40)}`, true); return; }
+    patch.fileTreePatterns = patterns;
+  }
+  if (!native) for (const key of ['keepDrafts', 'pasteWebP', 'imageByDocument']) delete patch[key];
   try { await setPreferences(patch); $('#dialog').close(); } catch (error) { notify(error.message, true); }
+});
+document.addEventListener('click', event => {
+  const page = event.target.closest?.('[data-pref-page]');
+  if (!page) return;
+  const form = page.closest('#preferences');
+  const section = form?.querySelector(`[data-pref-section="${page.dataset.prefPage}"]`);
+  if (!section) return;
+  form.querySelectorAll('[data-pref-page]').forEach(tab => tab.classList.toggle('selected', tab === page));
+  section.scrollIntoView({ block: 'start', behavior: 'smooth' });
 });
 $('#file-filter').addEventListener('input', drawSidebar);
 document.addEventListener('input', event => {
@@ -2577,6 +4112,19 @@ document.addEventListener('input', event => {
   }
 });
 document.addEventListener('change', event => {
+  if (event.target.id === 'export-profile-select') {
+    const id = event.target.value;
+    if (!id) return;
+    const profile = exportProfiles().find(entry => entry.id === id);
+    if (!profile) return;
+    const select = event.target;
+    select.disabled = true;
+    $('#dialog').close();
+    exportDocument(profile.format, { profile })
+      .catch(error => notify(error.message, true))
+      .finally(() => { select.disabled = false; });
+    return;
+  }
   if (event.target.id === 'pdf-preset-select') {
     applyPdfPreset(event.target.value);
     return;
@@ -2743,6 +4291,54 @@ document.addEventListener('drop', clearImageDrop, true);
 document.addEventListener('dragend', clearImageDrop);
 window.addEventListener('blur', clearImageDrop);
 
+// Files → "When drop file / folder into Typora window": dropped local files
+// and folders are opened, inserted as links or imported depending on the
+// preference. Image-only drops stay with the editor's image handler.
+const dropFilePath = file => (typeof file?.path === 'string' && file.path) || (native ? bridge.filePath?.(file) || '' : '');
+const dragFiles = event => [...(event.dataTransfer?.types || [])].includes('Files');
+const dragHasImages = event => [...(event.dataTransfer?.items || [])].some(item => item.kind === 'file' && item.type.startsWith('image/'));
+const dragHasNonImages = event => [...(event.dataTransfer?.items || [])].some(item => item.kind === 'file' && !item.type.startsWith('image/'));
+if (native) {
+  document.addEventListener('dragover', event => {
+    if (!dragFiles(event) || (dragHasImages(event) && !dragHasNonImages(event))) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  }, true);
+  document.addEventListener('drop', async event => {
+    const files = [...(event.dataTransfer?.files || [])].filter(file => !file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const mode = prefs?.dropBehavior || 'open';
+    for (const file of files) {
+      const candidate = dropFilePath(file);
+      if (!candidate) { notify('无法读取拖入文件的路径。', true); continue; }
+      try {
+        const info = await api('pathKind', candidate);
+        if (info.kind === 'missing') { notify(`路径不存在：${candidate}`, true); continue; }
+        if (mode === 'insert-link') {
+          const doc = current();
+          if (!doc) { notify('请先打开一个文档。', true); break; }
+          const link = await api('dropLink', doc.id, info.path, info.kind);
+          doc.editor.insert(link);
+          await flush(doc);
+        } else if (mode === 'import') {
+          if (info.kind !== 'file') { notify('只能导入文件；文件夹请在“拖入时”选择“在墨页中打开”。', true); continue; }
+          const record = await api('importPath', info.path);
+          if (record) await addDocument(record, true);
+        } else if (info.kind === 'folder') {
+          const opened = await api('openFolderPath', info.path);
+          if (opened) { folder = opened; refreshSearch(); sideMode = 'files'; setSidebarVisible(true); drawSidebar(); saveSession(); }
+        } else if (info.kind === 'file') {
+          await openDocuments(await api('openPath', info.path));
+        } else {
+          notify(`无法打开：${candidate}`, true);
+        }
+      } catch (error) { notify(error.message, true); }
+    }
+  }, true);
+}
+
 $('#dialog').addEventListener('click', event => {
   if (event.target !== event.currentTarget) return;
   const rect = event.currentTarget.getBoundingClientRect();
@@ -2793,8 +4389,11 @@ document.addEventListener('contextmenu', event => {
   };
   menu.innerHTML = [
     ['copy-image', '复制图片'], ['copy-path', '复制图片路径'],
-    ['copy-markdown', '复制 Markdown 图片语法'], ['preview', '放大预览']
+    ['copy-markdown', '复制 Markdown 图片语法'], ['preview', '放大预览'],
+    ['reveal', '打开图片位置'], ['switch-syntax', '切换图片语法'],
+    ['copy-to', '复制图片到…'], ['move-to', '重命名 / 移动图片到…'], ['delete-file', '删除图片文件'], ['upload', '上传图片']
   ].map(([action, label]) => `<button role="menuitem" data-image-action="${action}">${label}</button>`).join('');
+  translateDom(menu);
   menu.style.left = `${Math.min(event.clientX, window.innerWidth - 210)}px`;
   menu.style.top = `${Math.min(event.clientY, window.innerHeight - 170)}px`;
   menu.hidden = false;
@@ -2844,6 +4443,37 @@ document.addEventListener('drop', event => {
   clearDragMarks();
 });
 document.addEventListener('keydown', event => {
+  const input = event.target?.closest?.('[data-shortcut-input]');
+  if (input) {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') { input.blur(); return; }
+    if (event.key === 'Tab') return;
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+    const functionKey = /^F([1-9]|1\d|2[0-4])$/.test(event.key);
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !functionKey) return;
+    const parts = [];
+    if (event.metaKey) parts.push('Cmd');
+    if (event.ctrlKey) parts.push('Ctrl');
+    if (event.altKey) parts.push('Alt');
+    if (event.shiftKey) parts.push('Shift');
+    let key = event.key;
+    if (key === ' ') key = 'Space';
+    else if (key === 'ArrowUp') key = 'Up';
+    else if (key === 'ArrowDown') key = 'Down';
+    else if (key === 'ArrowLeft') key = 'Left';
+    else if (key === 'ArrowRight') key = 'Right';
+    else if (key === 'Enter') key = 'Enter';
+    else if (key === 'Backspace') key = 'Backspace';
+    else if (key === 'Delete') key = 'Delete';
+    else if (key === 'Home' || key === 'End' || key === 'Escape') return;
+    else if (key.length === 1) key = key.toUpperCase();
+    else if (functionKey) key = key.toUpperCase();
+    else return;
+    event.preventDefault();
+    input.value = [...parts, key].join('+');
+    input.dataset.unbound = 'false';
+    return;
+  }
   if (native || !(event.metaKey || event.ctrlKey) || event.isComposing || $('#dialog').open) return;
   const command = { s: event.shiftKey ? 'save-as' : 'save', o: event.shiftKey ? 'folder' : 'open', p: 'quick-open', n: 'new', '/': 'source', ',': 'settings' }[event.key.toLowerCase()];
   if (command) { event.preventDefault(); runCommand(command); }

@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { MAX_RESULTS_PER_FILE, escapeRegExp, buildMatcher, lineMatches } = require('./search-worker.cjs');
+const { SUPPORTED_EXTENSIONS, isSupportedDocument } = require('./file-types.cjs');
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_RESULTS = 500;
@@ -12,12 +13,13 @@ const MAX_LINE_LENGTH = 240;
 // Directories that never carry the document a user is looking for, and whose
 // traversal would dominate the cost of one query.
 const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'target', 'build', 'out', '.next', '.cache']);
-const MARKDOWN_FILE = /\.(md|markdown|mdown|txt)$/i;
+const MARKDOWN_FILE = new RegExp(`\\.(${SUPPORTED_EXTENSIONS.join('|')})$`, 'i');
 const UTF8 = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
-// The same extensions the workspace tree lists. Exported so the file-tree
-// operations and the search cannot drift apart.
-const isMarkdownFile = name => MARKDOWN_FILE.test(String(name ?? ''));
+// The same extensions the workspace tree lists (all 13 Markdown extensions plus
+// the two plain-text extensions). Exported so the file-tree operations and the
+// search cannot drift apart.
+const isMarkdownFile = name => isSupportedDocument(name);
 
 /** Trim one line to a readable window around its first match. */
 function snippetOf(line, ranges) {

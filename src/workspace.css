@@ -189,8 +189,9 @@ button[aria-pressed="true"], .topbar button[aria-expanded="true"] { color: var(-
 .divider { flex: 0 0 1px; height: 16px; background: var(--color-rule); margin: 0 6px; }
 #mode-label { margin-left: auto; white-space: nowrap; color: var(--color-muted); font-size: 13px; }
 :root[data-ui="typora"] body:not(.many-documents) .tabbar,
-:root[data-ui="typora"] .formatbar,
+:root[data-ui="typora"] body:not(.show-editor-toolbar) .formatbar,
 .hide-formatbar .formatbar { display: none; }
+:root[data-ui="typora"] body.show-editor-toolbar .formatbar { display: flex; }
 #editor-host { position: relative; }
 #editor-host::after { content: ''; position: absolute; inset: 0 0 auto; height: 16px; z-index: 1; pointer-events: none; opacity: 0; background: linear-gradient(var(--color-paper),transparent); transition: opacity var(--dur-short); }
 #editor-host.has-scroll:not(:has(.cm-panels-top))::after { opacity: 1; }
@@ -402,6 +403,11 @@ input[role="switch"]:checked::before { transform: translateX(18px); }
   .format-tools { width: 100%; }
   .dialog-actions button, .menu-list button, .setting-row, .quick-filter input { min-height: 44px; }
 }
+/* Desktop dialog widths stay before the narrow-screen sheet rules so mobile
+   bottom sheets can override them with full-width layout. */
+#dialog:has(#preferences) { width: min(780px, calc(100vw - 32px)); }
+#dialog:has(#export-profiles-dialog) { --sheet-offset: 0px; --sheet-scale: 1; width: min(900px, calc(100vw - 32px)); padding: 20px; }
+#dialog:has(#shortcuts-dialog) { --sheet-offset: 0px; --sheet-scale: 1; width: min(780px, calc(100vw - 32px)); padding: 20px; }
 @media (max-width: 540px) {
   .library-toggle { padding: 0; }
   .export-button span { display: none; }
@@ -416,7 +422,12 @@ input[role="switch"]:checked::before { transform: translateX(18px); }
   #dialog, #dialog[open] { --sheet-offset: 45px; --sheet-scale: 1; margin: auto 0 0; width: 100%; max-width: none; max-height: calc(94dvh - env(safe-area-inset-top)); border-radius: 23px 23px 0 0; padding-bottom: max(20px,env(safe-area-inset-bottom)); }
   .sheet-grabber { flex: none; display: grid; place-items: center; height: 24px; margin: -20px -20px 4px; touch-action: none; user-select: none; cursor: grab; }
   .sheet-grabber::after { content: ''; width: 32px; height: 4px; border-radius: 4px; background: var(--color-rule); }
-  #dialog:has(#preferences) { --sheet-offset: 35px; width: 100%; padding: 0; }
+  #dialog:has(#preferences),
+  #dialog:has(#export-profiles-dialog),
+  #dialog:has(#shortcuts-dialog) { width: 100%; max-width: none; }
+  #dialog:has(#preferences) { --sheet-offset: 35px; padding: 0; }
+  #dialog:has(#export-profiles-dialog),
+  #dialog:has(#shortcuts-dialog) { --sheet-offset: 35px; padding: 14px 14px max(20px, env(safe-area-inset-bottom)); }
   #dialog:has(#preferences) .sheet-grabber { margin: 0; height: 19px; }
   #dialog:has(#preferences) #dialog-content { max-height: calc(90dvh - env(safe-area-inset-top)); }
   #preferences .dialog-actions { padding-bottom: max(12px,env(safe-area-inset-bottom)); }
@@ -583,4 +594,92 @@ input[role="switch"]:checked::before { transform: translateX(18px); }
   max-width: none;
   margin: 0 12px 6px;
   overflow-wrap: anywhere;
+}
+
+/* Typora-style seven-page preferences: section navigation beside one form. */
+.preferences-layout { display: flex; flex: 1 1 auto; min-height: 0; }
+.preferences-nav { flex: 0 0 128px; display: flex; flex-direction: column; gap: 2px; padding: 14px 8px; overflow: auto; background: var(--color-surface); border-right: 1px solid var(--color-rule); }
+.preferences-nav button { padding: 8px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--color-ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.preferences-nav button:hover, .preferences-nav button.selected { background: var(--color-selected); color: var(--color-action-text); }
+.preferences-scroll { display: flex; flex-direction: column; gap: 18px; flex: 1 1 auto; min-width: 0; overflow: auto; scroll-behavior: smooth; padding: 14px 22px 22px; }
+.preferences-section { display: flex; flex-direction: column; gap: 14px; scroll-margin-top: 8px; }
+.preferences-section > h3 { display: flex; align-items: center; gap: 7px; margin: 2px 0 0; font-size: 16px; font-weight: 620; }
+.preferences-section > h3 > svg { width: 16px; height: 16px; color: var(--color-action-text); }
+.preferences-section .dialog-description { margin: 0; }
+@media (max-width: 760px) {
+  .preferences-nav { flex-basis: 84px; padding: 10px 4px; }
+  .preferences-nav button { padding: 7px 8px; font-size: 12px; }
+  .preferences-scroll { padding: 12px 14px 18px; }
+}
+
+
+/* Preferences: multiline custom file tree patterns. */
+.setting-row.setting-textarea { align-items: flex-start; }
+.setting-row textarea { min-width: 240px; max-width: 320px; resize: vertical; font: inherit; font-size: 12px; padding: 6px 8px; color: var(--color-ink); background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 6px; }
+
+/* Window style: seamless (default) keeps the existing chrome; classic adds a
+   visible titled title bar with a bottom separator. */
+.window-title { display: none; }
+body.window-style-classic .topbar {
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-rule);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--color-rule) 65%, transparent);
+}
+body.window-style-classic .window-title {
+  display: inline-block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 13px/1 var(--font-body);
+  color: var(--color-title);
+}
+
+/* Export profiles manager */
+#dialog:has(#export-profiles-dialog) #dialog-content { display: flex; flex-direction: column; max-height: min(86dvh, 780px); min-height: 0; }
+.export-profiles-dialog { min-height: 0; overflow: auto; }
+.export-profiles-layout { display: flex; gap: 18px; min-height: 360px; }
+.export-profiles-side { flex: 0 0 190px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.export-profiles-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.export-profiles-actions button { padding: 6px 10px; border-radius: 7px; color: var(--color-secondary); background: var(--color-subtle); font-size: 13px; }
+.export-profiles-actions button:hover:enabled { color: var(--color-title); background: var(--color-hover); }
+.export-profile-list { display: flex; flex-direction: column; gap: 4px; overflow: auto; max-height: 520px; padding-right: 2px; }
+.export-profile-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 9px 10px; border-radius: 8px; border: 1px solid transparent; }
+.export-profile-item strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.export-profile-item span { font-size: 12px; color: var(--color-muted); }
+.export-profile-item.selected, .export-profile-item:hover { background: var(--color-selected); color: var(--color-action-text); }
+.export-profiles-main { flex: 1 1 0; min-width: 0; overflow: auto; padding-right: 4px; }
+.export-profile-form { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.export-profile-form > label, .export-profile-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--color-secondary); }
+.export-profile-form input[type="text"], .export-profile-form select, .export-profile-form textarea { width: 100%; }
+.export-profile-form textarea { resize: vertical; font: inherit; font-size: 12px; padding: 6px 8px; color: var(--color-ink); background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 6px; }
+.export-profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.export-profile-pdf { margin: 0; border: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.export-profile-pdf legend { padding: 0; font-size: 12px; font-weight: 620; color: var(--color-secondary); }
+.export-profile-checks { display: flex; flex-wrap: wrap; gap: 14px; }
+.export-profile-checks .checkbox-label { display: inline-flex; align-items: center; gap: 6px; }
+.export-profile-form .dialog-actions { margin-top: 4px; }
+.export-profile-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; font-size: 13px; color: var(--color-secondary); }
+.export-profile-picker select { max-width: 62%; }
+
+/* Custom shortcuts manager */
+#dialog:has(#shortcuts-dialog) #dialog-content { display: flex; flex-direction: column; max-height: min(86dvh, 780px); min-height: 0; }
+.shortcuts-dialog { min-height: 0; overflow: auto; }
+.shortcut-conflicts { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; color: var(--color-title); background: color-mix(in srgb, var(--color-danger, #c23934) 14%, var(--color-surface)); border: 1px solid color-mix(in srgb, var(--color-danger, #c23934) 45%, var(--color-rule)); font-size: 13px; overflow-wrap: anywhere; }
+.shortcut-list { display: flex; flex-direction: column; max-height: 470px; overflow: auto; border: 1px solid var(--color-rule); border-radius: 10px; background: var(--color-surface); }
+.shortcut-row { display: grid; grid-template-columns: minmax(130px, 1fr) 140px minmax(170px, 1.2fr) auto; align-items: center; gap: 10px; padding: 7px 10px; font-size: 13px; }
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--color-rule); }
+.shortcut-label { display: flex; flex-direction: column; min-width: 0; font-weight: 560; color: var(--color-title); }
+.shortcut-label small { font-size: 11px; font-weight: 400; color: var(--color-muted); }
+.shortcut-default { font-family: var(--font-code); font-size: 12px; color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shortcut-row input { width: 100%; font-family: var(--font-code); font-size: 12px; }
+.shortcut-row button { padding: 5px 9px; border-radius: 7px; color: var(--color-secondary); background: var(--color-subtle); font-size: 12px; }
+.shortcut-row button:hover { color: var(--color-title); background: var(--color-hover); }
+@media (max-width: 760px) {
+  .export-profiles-layout { flex-direction: column; gap: 12px; }
+  .export-profiles-side { flex-basis: auto; }
+  .export-profiles-main { padding-right: 0; }
+  .export-profile-grid { grid-template-columns: 1fr; }
+  .shortcut-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; }
+  .shortcut-default { grid-column: 1 / -1; }
 }

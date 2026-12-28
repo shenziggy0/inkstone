@@ -4,6 +4,7 @@ import { mathEngine, ensureMathEngine, onMathLoaded } from './math-engine.js';
 import DOMPurify from 'dompurify';
 import { readColumnWidths, injectColumnWidths } from './table.js';
 import { prepareMath, prepareStandaloneMath } from './math-labels.js';
+import { PHYSICS_MACROS, expandPhysicsLatex } from './math-physics.js';
 import { NATIVE_DIAGRAM_KINDS, renderNativeDiagram } from './diagrams.js';
 import { installSelectionPositions, selectMarkdownTokens } from './selection-image.js';
 import {
@@ -139,25 +140,221 @@ export function effectiveImageRoot(source) {
   return frontMatterImageRoot(source) ?? (imageRootDefault || null);
 }
 
+// ── User-selectable Markdown syntax (Typora 1.14.18 parity) ────────────────
+// Defaults keep every syntax Inksone has always rendered enabled, so existing
+// documents and tests do not change until a user turns something off. The
+// switches mirror Typora's Preferences → Markdown checkboxes.
+export const RENDER_PREFERENCE_DEFAULTS = Object.freeze({
+  autoLinks: true, inlineMath: true, subscript: true, superscript: true,
+  highlight: true, diagrams: true, alertBlock: true, codeLineNumbers: false,
+  mathBrackets: true, mathCodeBlock: true, mathPhysics: false, mathLegacyInline: false, remapPunctuation: false, visibleBreak: false,
+  preserveSingleLineBreak: true, smartPunctuation: 'off'
+});
+let renderPreferences = { ...RENDER_PREFERENCE_DEFAULTS };
+// texmath registers the dollar rules first and the bracket rules second under
+// the same names, so an occurrence index distinguishes them.
+function setRuleOccurrence(ruler, name, occurrence, enabled) {
+  let seen = 0;
+  for (const rule of ruler.__rules__) {
+    if (rule.name !== name) continue;
+    if (seen === occurrence) { rule.enabled = enabled; return true; }
+    seen++;
+  }
+  return false;
+}
+// A useful subset of the physics package's macros. KaTeX has no native
+// physics extension, so these cover the common commands when the preference
+// is enabled. The argument-taking commands are expanded by math-physics.js.
+function syncParserPreferences() {
+  parser.set({
+    linkify: renderPreferences.autoLinks,
+    breaks: renderPreferences.preserveSingleLineBreak,
+    typographer: renderPreferences.smartPunctuation === 'render'
+  });
+  const toggle = (ruler, name, enabled) => { if (enabled) ruler.enable(name, true); else ruler.disable(name, true); };
+  toggle(parser.inline.ruler, 'mark', renderPreferences.highlight);
+  toggle(parser.inline.ruler, 'sub', renderPreferences.subscript);
+  toggle(parser.inline.ruler, 'sup', renderPreferences.superscript);
+  toggle(parser.inline.ruler, 'math_inline_double', renderPreferences.inlineMath);
+  setRuleOccurrence(parser.inline.ruler, 'math_inline', 0, renderPreferences.inlineMath && !renderPreferences.mathLegacyInline); // $…$ (Pandoc-like)
+  setRuleOccurrence(parser.inline.ruler, 'math_inline', 1, renderPreferences.inlineMath && renderPreferences.mathBrackets); // \(…\)
+  toggle(parser.inline.ruler, 'inkstone_math_legacy', renderPreferences.inlineMath && renderPreferences.mathLegacyInline); // legacy $…$
+  for (const name of ['math_block_eqno', 'math_block']) {
+    setRuleOccurrence(parser.block.ruler, name, 0, true); // $$…$$
+    setRuleOccurrence(parser.block.ruler, name, 1, renderPreferences.mathBrackets); // \[…\]
+  }
+  parser.inline.ruler.__cache__ = null;
+  parser.block.ruler.__cache__ = null;
+}
+/** Apply a subset of syntax switches; returns true when the parser changed. */
+export function setRenderPreferences(next = {}) {
+  const merged = { ...renderPreferences };
+  for (const [key, fallback] of Object.entries(RENDER_PREFERENCE_DEFAULTS)) {
+    if (!(key in next) || next[key] === undefined) continue;
+    if (typeof fallback === 'boolean') { if (typeof next[key] === 'boolean') merged[key] = next[key]; }
+    else if (typeof next[key] === 'string' && ['input', 'render', 'off'].includes(next[key])) merged[key] = next[key];
+  }
+  if (Object.keys(merged).every(key => merged[key] === renderPreferences[key])) return false;
+  renderPreferences = merged;
+  syncParserPreferences();
+  resetRenderCache();
+  return true;
+}
+
+/**
+ * Split highlighted HTML at newline boundaries and wrap each line so the
+ * "Display line numbers for code fences" preference can number it with CSS
+ * counters. Highlight.js spans may cross lines, so open tags are closed at
+ * the break and reopened on the next line.
+ */
+function numberCodeLines(html) {
+  const lines = [];
+  const stack = [];
+  let current = '';
+  // Fenced code content ends with the syntactic newline before the closing
+  // fence; it is not an extra numbered line.
+  let sourceHtml = String(html);
+  if (sourceHtml.endsWith('\n')) sourceHtml = sourceHtml.slice(0, -1);
+  const flush = () => {
+    let line = current;
+    for (let index = stack.length - 1; index >= 0; index--) line += `</${stack[index].name}>`;
+    lines.push(line);
+    current = stack.map(entry => entry.open).join('');
+  };
+  for (const token of sourceHtml.split(/(<[^>]+>)/g)) {
+    if (!token) continue;
+    if (token.startsWith('<')) {
+      const close = /^<\/([a-zA-Z0-9-]+)/.exec(token);
+      const open = /^<([a-zA-Z0-9-]+)/.exec(token);
+      if (close) {
+        for (let index = stack.length - 1; index >= 0; index--) {
+          if (stack[index].name === close[1].toLowerCase()) { stack.splice(index, 1); break; }
+        }
+      } else if (open && !/\/>$/.test(token) && !/^<(?:br|hr|img|input)\b/i.test(token)) {
+        stack.push({ name: open[1].toLowerCase(), open: token });
+      }
+      current += token;
+    } else {
+      token.split('\n').forEach((part, index) => {
+        if (index > 0) flush();
+        current += part;
+      });
+    }
+  }
+  let tail = current;
+  for (let index = stack.length - 1; index >= 0; index--) tail += `</${stack[index].name}>`;
+  lines.push(tail);
+  return lines.map(line => `<span class="code-line">${line || '&#8203;'}</span>`).join('\n');
+}
+
+/** ```math code blocks render as display formulas while the preference is on. */
+function renderMathFence(code) {
+  const content = String(code).replace(/\n$/, '');
+  if (!mathEngine) {
+    ensureMathEngine().catch(() => {});
+    return `<pre class="math-block math-pending">${escapeHTML(content)}</pre>`;
+  }
+  try {
+    const macros = renderPreferences.mathPhysics ? { ...PHYSICS_MACROS } : undefined;
+    const tex = renderPreferences.mathPhysics ? expandPhysicsLatex(content) : content;
+    return `<pre class="math-block">${mathEngine.renderToString(tex, { displayMode: true, throwOnError: false, trust: false, ...(macros ? { macros } : {}) })}</pre>`;
+  } catch (error) {
+    return `<pre class="math-block math-error">${escapeHTML(`公式语法错误：${error.message}`)}</pre>`;
+  }
+}
+
 export const parser = createMarkdownParser({
   highlight(code, language) {
+    if (renderPreferences.mathCodeBlock && String(language || '').trim().toLowerCase() === 'math') return renderMathFence(code);
     // Typora's `sequence` and `flow` fences use their own grammars. They must
     // never reach Mermaid (or highlight.js), so they are recognised here and
     // rendered by the local, offline renderer in diagrams.js.
     const native = NATIVE_DIAGRAM_KINDS.has(String(language || '').toLowerCase()) ? String(language).toLowerCase() : '';
-    if (native) return `<pre class="diagram" data-diagram="${native}">${escapeHTML(code)}</pre>`;
-    if (language === 'mermaid') return `<pre class="mermaid">${escapeHTML(code)}</pre>`;
+    if (renderPreferences.diagrams && native) return `<pre class="diagram" data-diagram="${native}">${escapeHTML(code)}</pre>`;
+    if (renderPreferences.diagrams && language === 'mermaid') return `<pre class="mermaid">${escapeHTML(code)}</pre>`;
     // A language that is not registered yet lands on the escaped fallback; the
     // loader reports back through onLanguageLoaded() so only the blocks that
     // use it are re-rendered. The output is byte-identical to the previous
     // whole-package `hljs.highlight()` call for every registered language.
     const highlighted = highlightCode(code, language);
-    const content = highlighted.html ?? escapeHTML(code);
+    let content = highlighted.html ?? escapeHTML(code);
+    if (renderPreferences.codeLineNumbers) content = numberCodeLines(content);
     return `<pre class="code-block"><span class="code-language">${escapeHTML(language || 'text')}</span><code class="hljs">${content}</code></pre>`;
   }
 });
 
+// Typora's "Recognize unicode punctuations as ASCII ones when parse markdown".
+// Every replacement is one UTF-16 code unit for one, so token offsets and the
+// source ↔ rendered position map stay valid without an offset translation.
+const PUNCTUATION_REMAP = Object.freeze({
+  '“': '"', '”': '"', '„': '"', '‟': '"',
+  '‘': "'", '’': "'", '‚': "'", '‛': "'",
+  '》': '>', '〉': '>', '〈': '<',
+  '【': '[', '】': ']', '［': '[', '］': ']',
+  '（': '(', '）': ')', '｛': '{', '｝': '}',
+  '＃': '#', '＊': '*', '｀': '`', '～': '~', '｜': '|',
+  '！': '!', '＼': '\\',
+  '—': '-', '–': '-', '‐': '-', '‑': '-'
+});
+const PUNCTUATION_REMAP_PATTERN = new RegExp(`[${Object.keys(PUNCTUATION_REMAP).join('')}]`, 'g');
+/**
+ * @param {string} source
+ * @param {{ quotes?: boolean }} options quotes=false is the automatic mode
+ *   triggered by smart punctuation input: it keeps curly quotes literal so
+ *   saved smart quotes keep rendering as curly quotes.
+ */
+export function remapUnicodePunctuation(source, { quotes = true } = {}) {
+  return String(source).replace(PUNCTUATION_REMAP_PATTERN, char => {
+    if (!quotes && ['“', '”', '„', '‟', '‘', '’', '‚', '‛'].includes(char)) return char;
+    return PUNCTUATION_REMAP[char] || char;
+  });
+}
+export function punctuationRemapState() {
+  if (renderPreferences.remapPunctuation) return { active: true, quotes: true };
+  if (renderPreferences.smartPunctuation === 'input' && (renderPreferences.smartQuotes || renderPreferences.smartDashes)) {
+    return { active: true, quotes: false };
+  }
+  return { active: false, quotes: false };
+}
+
+// Typora's "Use legacy inline math parsing (compatible mode)": from an opening
+// `$` to the next `$` whose preceding character is not a backslash. This is
+// deliberately looser than the default Pandoc-like rule, so it is installed as
+// a separate disabled rule and swapped in by syncParserPreferences.
+function legacyInlineMath(state, silent) {
+  const { src, pos, posMax } = state;
+  if (pos >= posMax || src.charCodeAt(pos) !== 0x24) return false;
+  if (src.charCodeAt(pos + 1) === 0x24) return false; // $$…$$ stays with math_inline_double
+  let end = pos + 1;
+  while (end < posMax) {
+    if (src.charCodeAt(end) === 0x24 && src.charCodeAt(end - 1) !== 0x5c) break;
+    end++;
+  }
+  if (end >= posMax || end === pos + 1) return false;
+  if (!silent) {
+    const token = state.push('math_inline', 'math', 0);
+    token.content = src.slice(pos + 1, end);
+    token.markup = '$';
+  }
+  state.pos = end + 1;
+  return true;
+}
+parser.inline.ruler.before('escape', 'inkstone_math_legacy', legacyInlineMath);
+parser.inline.ruler.disable('inkstone_math_legacy', true);
+parser.inline.ruler.__cache__ = null;
+
+// Remap Unicode punctuation before block parsing so `》` at a line start or a
+// curly quote around a link title is recognized as Markdown syntax. The text is
+// not modified on disk and every mapped character keeps the same length.
+parser.core.ruler.before('block', 'inkstone_remap_punctuation', state => {
+  const { active, quotes } = punctuationRemapState();
+  if (!active) return;
+  const mapped = remapUnicodePunctuation(state.src, { quotes });
+  if (mapped !== state.src) state.src = mapped;
+});
+
 installSelectionPositions(parser);
+syncParserPreferences();
 
 
 // A second grammar may see [^a][label](url) as a single reference.
@@ -235,7 +432,9 @@ function renderTeX(token, displayMode) {
     return escapeHTML(content);
   }
   try {
-    return mathEngine.renderToString(content, { displayMode, throwOnError: false, trust: false });
+    const macros = renderPreferences.mathPhysics ? { ...PHYSICS_MACROS } : undefined;
+    const tex = renderPreferences.mathPhysics ? expandPhysicsLatex(content) : content;
+    return mathEngine.renderToString(tex, { displayMode, throwOnError: false, trust: false, ...(macros ? { macros } : {}) });
   } catch (error) {
     return escapeHTML(`${content}:${error.message}`);
   }
@@ -285,6 +484,7 @@ const alertMarker = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i;
 // Identify alerts during parsing so cached and freshly rendered widgets
 // have the same inline text and source line range.
 parser.core.ruler.push('inkstone_alerts', ({ tokens }) => {
+  if (!renderPreferences.alertBlock) return;
   for (const [index, token] of tokens.entries()) {
     if (token.type !== 'blockquote_open') continue;
     const inline = tokens.slice(index + 1, index + 6).find(child => child.type === 'inline');
@@ -308,6 +508,19 @@ parser.renderer.rules.blockquote_open = (tokens, index, options, env, self) => {
   // The label is editor chrome; the alert blockquote and its body are content.
   if (env?.chrome === false) return quote;
   return `${quote}<div class="alert-label" data-md-skip>${ALERTS[kind]}</div>`;
+};
+
+// Typora's View → Visible <br/>: show the break marker in the editor while
+// keeping exports clean (chrome:false).
+const defaultHardbreak = parser.renderer.rules.hardbreak || ((tokens, index, options, env, self) => self.renderToken(tokens, index, options));
+const defaultSoftbreak = parser.renderer.rules.softbreak || ((tokens, index, options) => options.breaks ? '<br>\n' : '\n');
+parser.renderer.rules.hardbreak = (tokens, index, options, env, self) => {
+  if (renderPreferences.visibleBreak && env?.chrome !== false) return '<span class="visible-break" data-md-skip>&lt;br/&gt;</span><br>\n';
+  return defaultHardbreak(tokens, index, options, env, self);
+};
+parser.renderer.rules.softbreak = (tokens, index, options, env, self) => {
+  if (renderPreferences.visibleBreak && env?.chrome !== false) return '<span class="visible-break" data-md-skip>&lt;br/&gt;</span><br>\n';
+  return defaultSoftbreak(tokens, index, options, env, self);
 };
 
 const slugify = title => title.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
@@ -829,7 +1042,9 @@ export function renderMath(source, options = {}) {
   if (!text) return { html: '', error: '公式为空。' };
   const prepared = prepareStandaloneMath(text, options);
   try {
-    return { html: mathEngine.renderToString(prepared.content, { displayMode: true, throwOnError: true, trust: false, strict: false }), error: null };
+    const macros = renderPreferences.mathPhysics ? { ...PHYSICS_MACROS } : undefined;
+    const tex = renderPreferences.mathPhysics ? expandPhysicsLatex(prepared.content) : prepared.content;
+    return { html: mathEngine.renderToString(tex, { displayMode: true, throwOnError: true, trust: false, strict: false, ...(macros ? { macros } : {}) }), error: null };
   } catch (error) {
     const message = String(error?.message || error).replace(/^KaTeX parse error:\s*/i, '');
     return { html: '', error: `公式语法错误：${message}` };
