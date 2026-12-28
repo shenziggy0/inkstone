@@ -2,6 +2,13 @@
 
 本项目的 notable 变更按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 记录，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.1] - 2026-12-28
+
+### 修复
+
+- 修复 Windows 下调用 PicGo / PicList（`.cmd` / `.bat` 或无扩展名命令）及含空格路径的自定义图片上传命令执行失败的问题：在 `win32` 平台通过 `cmd.exe /d /s /c` 配合外层引号与 `windowsVerbatimArguments: true` 调度，`.exe` 保持直调。
+- 将 `test/image-upload.test.js` 改为跨平台真实子进程脚本（Windows 生成 `.cmd`、macOS/Linux 生成 POSIX 脚本），修复 Windows CI 单测失败。
+
 ## [1.2.0] - 2026-12-28
 
 ### 新增
